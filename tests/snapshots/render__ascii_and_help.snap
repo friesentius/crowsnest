@@ -35,4 +35,4 @@ expression: term.backend()
 "|             | Press any key to close.                                              | #-----  11% |"
 "|             +----------------------------------------------------------------------+             |"
 "+-------------------------------++--------------------------------++-------------------------------+"
-" j/k  select  ret  detail  tab  runners  o  options  ?  help  q  quit         nm 9s gh 25s quota 2m "
+" j/k  select  ret  detail  tab  runners  f  fleet  ?  help  q  quit           nm 9s gh 25s quota 2m "

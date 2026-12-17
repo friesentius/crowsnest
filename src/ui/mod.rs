@@ -1633,7 +1633,7 @@ fn footer(view: &View, buf: &mut Buffer, area: Rect) {
     }
     let rw = width_of(&right);
     for drop in [
-        "pause", "refresh", "panels", "filter", "fleet", "workers", "options", "roster", "runners",
+        "pause", "refresh", "panels", "filter", "options", "fleet", "workers", "roster", "runners",
         "projects", "backlog", "runner", "detail", "select", "project", "back", "help",
     ] {
         if width_of(&render(&keys)) < w.saturating_sub(rw + 1) {
