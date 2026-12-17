@@ -63,7 +63,7 @@ Press Tab to move to the runner panel, pick a runner with the arrows, and press 
 At 140 columns or more the panels move to a right-hand column, and the held captain calls get their own box.
 The small number before each panel's title is its key: press `1` to `5` to hide or show that panel, and the others take its room.
 
-Press `f` for the Fleet screen, and `f` again to go back to the Workers screen; the title says which one is on.
+Press `s` for the Fleet screen, and `s` again to go back to the Workers screen; the title says which one is on.
 The Fleet screen takes the workers' place (and the held calls' box, whose items it lists) and keeps the other panels:
 
 ```text
@@ -185,8 +185,8 @@ Colours are the terminal's 16 ANSI colours, so they follow your dark or light th
 | `Enter`, `l` or `→` | Open or close its detail |
 | `Esc`, `h` or `←` | Close the detail |
 | `Tab` | Move the keys to the runner panel and back; there `↑` `↓` pick a runner, `Enter` opens its detail, `Esc` goes back. On the Fleet screen, move them between the projects and the backlog |
-| `f` | Switch between the Workers and Fleet screens |
-| `v` | Filter the workers: all, active, needs you |
+| `s` | Switch between the Workers and Fleet screens |
+| `f` | Filter the workers: all, active, needs you |
 | `r` | Refresh everything now |
 | `p` | Pause or resume automatic refresh |
 | `o` or `F2` | Options menu |

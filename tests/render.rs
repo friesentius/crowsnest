@@ -2969,7 +2969,7 @@ fn a_selected_project_filters_the_backlog() {
     ] {
         assert!(!text.contains(hidden), "{hidden}: {text}");
     }
-    assert!(row_text(&term, "project: pantry").contains("f  workers"));
+    assert!(row_text(&term, "project: pantry").contains("s  workers"));
     // Every count of the project's row.
     let row = row_text(&term, "\u{25b8} pantry");
     let counts: Vec<&str> = row.split_whitespace().skip(3).take(4).collect();

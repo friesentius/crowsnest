@@ -1066,8 +1066,8 @@ fn roster(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
     } else if rows.is_empty() {
         let msg = match view.app.filter {
             crate::app::Filter::All => "  no workers in flight",
-            crate::app::Filter::Active => "  nothing active (press v to change the filter)",
-            crate::app::Filter::NeedsYou => "  nothing needs you (press v to change the filter)",
+            crate::app::Filter::Active => "  nothing active (press f to change the filter)",
+            crate::app::Filter::NeedsYou => "  nothing needs you (press f to change the filter)",
         };
         body.push(Line::from(span(msg, t.dim())));
     } else {
@@ -1518,14 +1518,14 @@ fn footer(view: &View, buf: &mut Buffer, area: Rect) {
             vec![
                 (t.g("\u{2191}\u{2193}", "j/k"), "project"),
                 ("tab", "backlog"),
-                ("f", "workers"),
+                ("s", "workers"),
             ]
         } else {
             vec![
                 (t.g("\u{2191}\u{2193}", "j/k"), "select"),
                 (t.g("\u{23ce}", "ret"), "detail"),
                 ("tab", "projects"),
-                ("f", "workers"),
+                ("s", "workers"),
             ]
         }
     } else {
@@ -1536,8 +1536,8 @@ fn footer(view: &View, buf: &mut Buffer, area: Rect) {
         if view.app.settings.shown(Panel::Runners) {
             k.push(("tab", "runners"));
         }
-        k.push(("f", "fleet"));
-        k.push(("v", "filter"));
+        k.push(("s", "fleet"));
+        k.push(("f", "filter"));
         k
     };
     keys.extend([
@@ -1709,8 +1709,8 @@ fn help(view: &View, buf: &mut Buffer, area: Rect) {
         "tab",
         "runner panel; on the Fleet screen, projects or backlog",
     ));
-    lines.push(key("f", "switch between the Workers and Fleet screens"));
-    lines.push(key("v", "filter workers: all, active, needs you"));
+    lines.push(key("s", "switch between the Workers and Fleet screens"));
+    lines.push(key("f", "filter workers: all, active, needs you"));
     lines.push(key("r", "refresh everything now"));
     lines.push(key("p", "pause or resume automatic refresh"));
     lines.push(key(
