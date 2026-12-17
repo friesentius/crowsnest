@@ -722,7 +722,7 @@ fn an_overdue_fleet_read_is_warned_unless_refresh_is_paused() {
 fn the_freshness_cue_is_chosen_by_fit() {
     utc();
     let s = stalled();
-    let cue = |w| row_text(&draw(&s, &app_for(&s), w, 46), "crowsnest firstmate");
+    let cue = |w| row_text(&draw(&s, &app_for(&s), w, 46), "Workers firstmate");
     assert!(
         cue(100).contains("14:27:06 \u{21bb} read 40s ago \u{b7} changed 47s ago"),
         "{}",
@@ -1435,7 +1435,7 @@ fn only_the_roster() {
         let term = draw(&s, &app, w, 34);
         let text = term.backend().to_string();
         assert!(!text.contains("HOST"), "{text}");
-        let top = row_text(&term, "crowsnest firstmate");
+        let top = row_text(&term, "Workers firstmate");
         assert!(
             top.ends_with("\u{256e}\""),
             "the roster spans the screen: {top}"
@@ -2841,4 +2841,133 @@ fn the_detail_lists_every_subagent_or_says_why_it_cannot() {
         &term,
         "subagent details are not available for codex workers yet",
     );
+}
+
+/// The recorded fleet with a fuller backlog: a scout whose report waits,
+/// a held and a blocked queued item, and two done ones.
+fn fleet_view() -> Snapshot {
+    let mut v: serde_json::Value = serde_json::from_str(&fixture("fleet-snapshot.json")).unwrap();
+    let mut scout = v["tasks"][0].clone();
+    scout["id"] = "notes-pr-review".into();
+    scout["kind"] = "scout".into();
+    scout["mode"] = "plain".into();
+    scout["project"] = "/home/captain/firstmate/projects/notes-plugin".into();
+    scout["backlog"] = serde_json::Value::Null;
+    scout["pr"]["url"] = serde_json::Value::Null;
+    v["tasks"].as_array_mut().unwrap().push(scout);
+    let records = v["backlog"]["records"].as_array_mut().unwrap();
+    for r in [
+        serde_json::json!({
+            "id": "pantry-search", "title": "Search across pantry lists", "state": "queued",
+            "repo": "pantry", "kind": "ship", "structured": true,
+            "hold_kind": "until", "hold_reason": "after the 0.4.0 release", "hold_until": "2026-12-01",
+            "body_lines": ["Full-text search over list names and items.", "Keep it client-side for now."]
+        }),
+        serde_json::json!({
+            "id": "bookshop-cart", "title": "Cart and checkout", "state": "queued",
+            "repo": "bookshop", "kind": "ship", "structured": true,
+            "blocked_reason": "needs the payment provider keys",
+            "unresolved_blocker_ids": ["bookshop-vps-shared-deploy"]
+        }),
+        serde_json::json!({
+            "id": "pantry-audit", "title": "Audit the pantry data model", "state": "done",
+            "repo": "pantry", "kind": "scout", "structured": true,
+            "report_path": "data/pantry-audit/report.md",
+            "completion": {"date": "2026-11-18", "verb": "reported"}
+        }),
+        serde_json::json!({
+            "id": "bookshop-header-fonts", "title": "Header fonts", "state": "done",
+            "repo": "bookshop", "kind": "ship", "structured": true,
+            "pr_url": "https://github.com/acme/bookshop/pull/88",
+            "completion": {"date": "2026-11-17", "verb": "merged"}
+        }),
+    ] {
+        records.push(r);
+    }
+    let mut s = snapshot();
+    s.fleet = Some(fleet::parse(&v.to_string()).unwrap());
+    s
+}
+
+fn on_fleet(s: &Snapshot) -> App {
+    let mut app = app_for(s);
+    app.apply(Action::Screen, s);
+    app
+}
+
+#[test]
+fn fleet_screen_100() {
+    utc();
+    let s = fleet_view();
+    insta::assert_snapshot!(draw(&s, &on_fleet(&s), 100, 34).backend());
+}
+
+#[test]
+fn fleet_screen_180() {
+    utc();
+    let s = fleet_view();
+    insta::assert_snapshot!(draw(&s, &on_fleet(&s), 180, 44).backend());
+}
+
+#[test]
+fn fleet_detail_180() {
+    utc();
+    let s = fleet_view();
+    let mut app = on_fleet(&s);
+    app.apply(Action::Focus, &s);
+    while app.backlog.as_deref() != Some("pantry-search") {
+        app.apply(Action::Down, &s);
+    }
+    app.apply(Action::Toggle, &s);
+    insta::assert_snapshot!(draw(&s, &app, 180, 44).backend());
+}
+
+#[test]
+fn the_title_names_the_screen_and_f_switches_it() {
+    utc();
+    let s = fleet_view();
+    let mut app = app_for(&s);
+    let title = |app: &App| {
+        draw(&s, app, 180, 44)
+            .backend()
+            .to_string()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    assert!(title(&app).contains("crowsnest \u{b7} Workers"));
+    app.apply(Action::Screen, &s);
+    let text = draw(&s, &app, 180, 44).backend().to_string();
+    assert!(title(&app).contains("crowsnest \u{b7} Fleet"));
+    // The Fleet screen's waiting group holds the held calls: no box for them.
+    assert!(!text.contains("HELD CALLS"), "{text}");
+    assert!(text.contains("WAITING ON YOU 9"), "{text}");
+}
+
+#[test]
+fn a_selected_project_filters_the_backlog() {
+    utc();
+    let s = fleet_view();
+    let mut app = on_fleet(&s);
+    while app.project.as_deref() != Some("pantry") {
+        app.apply(Action::Down, &s);
+    }
+    let term = draw(&s, &app, 180, 44);
+    let text = term.backend().to_string();
+    for shown in ["pantry-storage-r2", "pantry-search", "pantry-audit"] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+    for hidden in [
+        "webshop-release-dev-to-main",
+        "bookshop-cart",
+        "notes-pr-review",
+    ] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
+    assert!(row_text(&term, "project: pantry").contains("f  workers"));
+    // Every count of the project's row.
+    let row = row_text(&term, "\u{25b8} pantry");
+    let counts: Vec<&str> = row.split_whitespace().skip(3).take(4).collect();
+    assert_eq!(counts, ["1", "1", "3", "1"], "{row}");
 }

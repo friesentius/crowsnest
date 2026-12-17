@@ -5,6 +5,7 @@
 //! Each panel can be hidden, and the rest take its room; the options menu is
 //! drawn over the middle of the screen.
 
+mod fleet;
 mod menu;
 pub mod runners;
 pub mod theme;
@@ -1065,8 +1066,8 @@ fn roster(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
     } else if rows.is_empty() {
         let msg = match view.app.filter {
             crate::app::Filter::All => "  no workers in flight",
-            crate::app::Filter::Active => "  nothing active (press f to change the filter)",
-            crate::app::Filter::NeedsYou => "  nothing needs you (press f to change the filter)",
+            crate::app::Filter::Active => "  nothing active (press v to change the filter)",
+            crate::app::Filter::NeedsYou => "  nothing needs you (press v to change the filter)",
         };
         body.push(Line::from(span(msg, t.dim())));
     } else {
@@ -1113,9 +1114,17 @@ fn roster(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
     content.extend((0..pad).map(|_| Content::Line(Line::default())));
     content.extend(bottom);
 
+    draw_main(view, buf, area, host, content);
+}
+
+/// The main box, which holds the Workers or the Fleet screen: titled with
+/// the screen's name, the host, the clock and how fresh the fleet is.
+fn draw_main(view: &View, buf: &mut Buffer, area: Rect, host: &str, content: Vec<Content>) {
+    let t = &view.theme;
     let mut title = vec![
         span(panel_mark(t, Panel::Roster), t.title()),
         span("crowsnest", t.title()),
+        span(format!(" \u{b7} {}", view.app.screen.title()), t.bold()),
     ];
     if !host.is_empty() {
         title.push(span(format!(" firstmate @ {host}"), t.dim()));
@@ -1504,6 +1513,21 @@ fn footer(view: &View, buf: &mut Buffer, area: Rect) {
         k
     } else if !roster {
         Vec::new()
+    } else if view.app.fleet_shown() {
+        if view.app.fleet_focus == crate::app::FleetFocus::Projects {
+            vec![
+                (t.g("\u{2191}\u{2193}", "j/k"), "project"),
+                ("tab", "backlog"),
+                ("f", "workers"),
+            ]
+        } else {
+            vec![
+                (t.g("\u{2191}\u{2193}", "j/k"), "select"),
+                (t.g("\u{23ce}", "ret"), "detail"),
+                ("tab", "projects"),
+                ("f", "workers"),
+            ]
+        }
     } else {
         let mut k = vec![
             (t.g("\u{2191}\u{2193}", "j/k"), "select"),
@@ -1512,7 +1536,8 @@ fn footer(view: &View, buf: &mut Buffer, area: Rect) {
         if view.app.settings.shown(Panel::Runners) {
             k.push(("tab", "runners"));
         }
-        k.push(("f", "filter"));
+        k.push(("f", "fleet"));
+        k.push(("v", "filter"));
         k
     };
     keys.extend([
@@ -1524,7 +1549,11 @@ fn footer(view: &View, buf: &mut Buffer, area: Rect) {
         ("q", "quit"),
     ]);
     let mut right: Vec<Span<'static>> = Vec::new();
-    if view.app.filter != crate::app::Filter::All {
+    if view.app.fleet_shown() {
+        if let Some(p) = &view.app.project {
+            right.push(span(format!("project: {p}  "), t.bold()));
+        }
+    } else if view.app.filter != crate::app::Filter::All {
         right.push(span(
             format!("filter: {}  ", view.app.filter.label()),
             t.bold(),
@@ -1604,8 +1633,8 @@ fn footer(view: &View, buf: &mut Buffer, area: Rect) {
     }
     let rw = width_of(&right);
     for drop in [
-        "pause", "refresh", "panels", "filter", "options", "roster", "runners", "runner", "detail",
-        "select", "back", "help",
+        "pause", "refresh", "panels", "filter", "fleet", "workers", "options", "roster", "runners",
+        "projects", "backlog", "runner", "detail", "select", "project", "back", "help",
     ] {
         if width_of(&render(&keys)) < w.saturating_sub(rw + 1) {
             break;
@@ -1670,13 +1699,13 @@ fn help(view: &View, buf: &mut Buffer, area: Rect) {
         lines.push(Content::Sep);
     }
     lines.push(key("up/down j/k", "select a worker (g/G: first/last)"));
-    lines.push(key("enter / l", "open or close its detail"));
-    lines.push(key("esc / h", "close detail"));
+    lines.push(key("enter / esc", "open / close its detail (or l / h)"));
     lines.push(key(
         "tab",
-        "runner panel: up/down a runner, enter its detail",
+        "runner panel; on the Fleet screen, projects or backlog",
     ));
-    lines.push(key("f", "filter: all, active, needs you"));
+    lines.push(key("f", "switch between the Workers and Fleet screens"));
+    lines.push(key("v", "filter workers: all, active, needs you"));
     lines.push(key("r", "refresh everything now"));
     lines.push(key("p", "pause or resume automatic refresh"));
     lines.push(key(
@@ -1730,8 +1759,12 @@ fn help(view: &View, buf: &mut Buffer, area: Rect) {
     ])));
     lines.push(Content::Sep);
     for text in [
-        "Each row ends with when it changed; a block means just now.",
-        "The header: when the fleet was last read, and last changed.",
+        "Each row ends with when it changed; a block means just now.".to_string(),
+        format!(
+            "{}1/3: subagents running of all; running ones are listed below.",
+            t.g("\u{21b3}", "+")
+        ),
+        "The header: when the fleet was last read, and last changed.".to_string(),
     ] {
         lines.push(Content::Line(Line::from(span(text, t.dim()))));
     }
@@ -1764,6 +1797,15 @@ fn help(view: &View, buf: &mut Buffer, area: Rect) {
     );
 }
 
+/// The roster's place: the Workers screen, or the Fleet screen.
+fn main_panel(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
+    if view.app.fleet_shown() {
+        fleet::panel(view, buf, area, host);
+    } else {
+        roster(view, buf, area, host);
+    }
+}
+
 /// Draw one frame.
 pub fn draw(frame: &mut Frame, view: &View, host: &str) {
     let area = frame.area();
@@ -1772,7 +1814,7 @@ pub fn draw(frame: &mut Frame, view: &View, host: &str) {
 
 fn draw_panel(view: &View, buf: &mut Buffer, p: Panel, r: Rect, host: &str, with_jobs: bool) {
     match p {
-        Panel::Roster => roster(view, buf, r, host),
+        Panel::Roster => main_panel(view, buf, r, host),
         Panel::Runners => runners::panel(view, buf, r, with_jobs),
         Panel::Host => host_panel(view, buf, r),
         Panel::Usage => usage_panel(view, buf, r),
@@ -1791,24 +1833,27 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &View, host: &str) {
     let mut menu_area = main;
     // The held calls need the wide layout's right column, or the whole
     // screen once the roster is hidden.
+    // The Fleet screen's "waiting on you" holds the held calls.
+    let fleet = view.app.fleet_shown();
     let side: Vec<Panel> = Panel::ALL[1..]
         .iter()
         .copied()
         .filter(|p| settings.shown(*p) && (wide || *p != Panel::Held || !roster_shown))
+        .filter(|p| !(fleet && *p == Panel::Held))
         .collect();
     if roster_shown && side.is_empty() {
-        roster(view, buf, main, host);
+        main_panel(view, buf, main, host);
     } else if roster_shown && wide {
         let [left, right] =
             Layout::horizontal([Constraint::Min(60), Constraint::Length(RIGHT_COL)]).areas(main);
-        roster(view, buf, left, host);
+        main_panel(view, buf, left, host);
         stack(view, buf, right, &side, host);
         menu_area = left;
     } else if roster_shown {
         let panels_h = if main.height >= 22 { 7 } else { 0 };
         let [roster_area, panels] =
             Layout::vertical([Constraint::Min(6), Constraint::Length(panels_h)]).areas(main);
-        roster(view, buf, roster_area, host);
+        main_panel(view, buf, roster_area, host);
         menu_area = roster_area;
         if panels_h > 0 {
             let n = side.len() as u32;
