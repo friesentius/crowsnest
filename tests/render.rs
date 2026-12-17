@@ -2704,6 +2704,11 @@ fn subagent(
 /// and the other bookshop worker runs on codex.
 fn with_subagents() -> Snapshot {
     let mut s = snapshot();
+    add_subagents(&mut s);
+    s
+}
+
+fn add_subagents(s: &mut Snapshot) {
     let now = s.now;
     s.subagents.insert(
         "pantry-tour-followups".into(),
@@ -2766,7 +2771,6 @@ fn with_subagents() -> Snapshot {
     codex.harness = "codex".into();
     s.subagents
         .insert("bs-p1b-headers-hero".into(), Subagents::Unavailable);
-    s
 }
 
 #[test]
@@ -2970,4 +2974,13 @@ fn a_selected_project_filters_the_backlog() {
     let row = row_text(&term, "\u{25b8} pantry");
     let counts: Vec<&str> = row.split_whitespace().skip(3).take(4).collect();
     assert_eq!(counts, ["1", "1", "3", "1"], "{row}");
+}
+
+/// The README's picture of the Workers screen.
+#[test]
+fn readme_workers_100() {
+    utc();
+    let mut s = stalled();
+    add_subagents(&mut s);
+    insta::assert_snapshot!(draw(&s, &app_for(&s), 100, 44).backend());
 }
