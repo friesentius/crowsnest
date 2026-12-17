@@ -12,7 +12,8 @@ pub mod theme;
 use crate::app::{App, Row, visible_rows};
 use crate::config::Panel;
 use crate::model::{
-    BacklogItem, CheckState, PrChecks, Snapshot, StaleKind, StepStatus, Thresholds, WorkerState,
+    BacklogItem, CheckState, PrChecks, Snapshot, StaleKind, StepStatus, Subagent, SubagentState,
+    Subagents, Thresholds, WorkerState,
 };
 use crate::timefmt;
 use ratatui::Frame;
@@ -527,20 +528,130 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
         .changed_ago(&wk.id, view.snap.now)
         .map(|a| changed_tag(t, a));
     let tag_w = tag.as_ref().map_or(0, |(text, _)| text.width() + 1);
-    let note_w = w.saturating_sub(PREFIX + tag_w);
-    let mut l2 = vec![
-        span(" ".repeat(PREFIX), Style::new()),
-        span(rpad(&now_text(row, view.snap.now), note_w), style),
-    ];
+    let mut l2 = vec![span(" ".repeat(PREFIX), Style::new())];
+    // `↳1/3 `: how many of its subagents, at every depth, are running. It
+    // leads the second line, so the name keeps its room and the count sits
+    // over the rows of the running ones.
+    let subs = match row.subagents {
+        Some(Subagents::Read(v)) => v.as_slice(),
+        _ => &[],
+    };
+    let th = view.app.thresholds.subagent_running_secs;
+    let running: Vec<&Subagent> = subs
+        .iter()
+        .filter(|a| a.state(view.snap.now, th) == SubagentState::Running)
+        .collect();
+    if !subs.is_empty() {
+        let count = format!("{}{}/{} ", t.g("\u{21b3}", "+"), running.len(), subs.len());
+        let style = if running.is_empty() {
+            t.dim()
+        } else {
+            t.state(WorkerState::Working)
+        };
+        l2.push(span(count, style));
+    }
+    let note_w = w.saturating_sub(width_of(&l2) + tag_w);
+    l2.push(span(rpad(&now_text(row, view.snap.now), note_w), style));
     if let Some((text, style)) = tag {
         l2.push(span(" ", Style::new()));
         l2.push(span(text, style));
     }
     let mut out = vec![fit(l1, w), fit(l2, w)];
+    // The open detail lists every subagent, so the running ones are not
+    // repeated above it.
     if view.app.expanded.contains(&wk.id) {
         out.extend(drawer(view, row, w));
+    } else {
+        let indent = [span(" ".repeat(PREFIX), Style::new())];
+        for a in running {
+            out.push(subagent_line(view, &indent, a, true, w));
+        }
     }
     out
+}
+
+/// `237k`: a token count in a few cells.
+fn tokens(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..1_000_000 => format!("{}k", n / 1000),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
+/// One subagent under its worker, indented by depth: its state, what it
+/// does, its type and model, how long ago it started, and its tokens.
+fn subagent_line(
+    view: &View,
+    prefix: &[Span<'static>],
+    a: &Subagent,
+    running: bool,
+    w: usize,
+) -> Line<'static> {
+    let t = &view.theme;
+    let now = view.snap.now;
+    let (glyph, style) = if running {
+        (
+            t.state_glyph(WorkerState::Working),
+            t.state(WorkerState::Working),
+        )
+    } else {
+        (t.state_glyph(WorkerState::Done), t.dim())
+    };
+    let mut l = prefix.to_vec();
+    l.push(span(" ".repeat(2 * (a.depth as usize - 1)), Style::new()));
+    l.push(span(format!("{glyph} "), style));
+    let facts = [
+        a.agent_type.clone(),
+        a.model.clone().unwrap_or_default(),
+        a.started_at
+            .map(|s| timefmt::dur((now - s).max(0)))
+            .unwrap_or_default(),
+        a.tokens.map(tokens).unwrap_or_default(),
+    ]
+    .into_iter()
+    .filter(|f| !f.is_empty())
+    .map(|f| format!("  {f}"))
+    .collect::<String>();
+    let room = w.saturating_sub(width_of(&l) + facts.width()).max(12);
+    let text = if running { t.plain() } else { t.dim() };
+    l.push(span(rpad(&a.description, room), text));
+    l.push(span(facts, t.dim()));
+    fit(l, w)
+}
+
+/// Every subagent of a worker for its detail, finished ones dimmed.
+fn subagent_lines(
+    view: &View,
+    row: &Row,
+    prefix: &[Span<'static>],
+    w: usize,
+) -> Vec<Line<'static>> {
+    let t = &view.theme;
+    let mut head = prefix.to_vec();
+    match row.subagents {
+        Some(Subagents::Unavailable) => {
+            head.push(span(
+                format!(
+                    "subagent details are not available for {} workers yet",
+                    row.worker.harness
+                ),
+                t.dim(),
+            ));
+            vec![fit(head, w)]
+        }
+        Some(Subagents::Read(v)) if !v.is_empty() => {
+            head.push(span("subagents", t.dim()));
+            let mut out = vec![fit(head, w)];
+            let th = view.app.thresholds.subagent_running_secs;
+            for a in v {
+                let running = a.state(view.snap.now, th) == SubagentState::Running;
+                out.push(subagent_line(view, prefix, a, running, w));
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn drawer(view: &View, row: &Row, w: usize) -> Vec<Line<'static>> {
@@ -697,11 +808,12 @@ fn drawer(view: &View, row: &Row, w: usize) -> Vec<Line<'static>> {
         out.push(fit(l, w));
     }
     if let Some(dir) = &wk.worktree {
-        let mut l = prefix;
+        let mut l = prefix.clone();
         l.push(lab("worktree"));
         l.push(span(dir.display().to_string(), t.dim()));
         out.push(fit(l, w));
     }
+    out.extend(subagent_lines(view, row, &prefix, w));
     out
 }
 
@@ -1437,7 +1549,7 @@ fn footer(view: &View, buf: &mut Buffer, area: Rect) {
         right.len() - 1
     });
     // The local tiers read every few seconds and are only named when they fail.
-    for tier in ["host", "runners", "nm", "gh", "quota"] {
+    for tier in ["host", "runners", "subagents", "nm", "gh", "quota"] {
         let Some(f) = view.snap.fresh.get(tier) else {
             continue;
         };
@@ -1451,7 +1563,7 @@ fn footer(view: &View, buf: &mut Buffer, area: Rect) {
                 right.push(span(format!("{} ", timefmt::dur(a)), t.dim()));
             }
         } else if let Some(a) = age_of(view.snap, tier)
-            && !matches!(tier, "host" | "runners")
+            && !matches!(tier, "host" | "runners" | "subagents")
         {
             right.push(span(format!("{tier} {} ", timefmt::dur(a)), t.dim()));
         }

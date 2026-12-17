@@ -7,7 +7,7 @@ use crowsnest::config::{Overrides, Panel, Setting, Settings};
 use crowsnest::model::{
     Check, CheckState, Disk, Freshness, Host, Job, LastEvent, LogTail, PrChecks, QueueRead,
     QuotaWindow, RepoHistory, RepoRunners, RunInfo, Runner, RunnerSearch, Service, Snapshot,
-    StaleKind, Thresholds, Worker, WorkerState,
+    StaleKind, Subagent, Subagents, Thresholds, Worker, WorkerState,
 };
 use crowsnest::options::Category;
 use crowsnest::sources::{fleet, gh, history, nm, quota};
@@ -2672,4 +2672,173 @@ fn the_restart_count_drops_the_elapsed_time_of_a_busy_lane_whole_too() {
         .iter_mut()
         .for_each(|r| r.service.as_mut().map_or((), |sv| sv.restarts = Some(2)));
     assert!(lane(&draw_light(&s, &app_for(&s), 100, 34)).contains("8m/40m"));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn subagent(
+    id: &str,
+    depth: u32,
+    description: &str,
+    agent_type: &str,
+    model: Option<&str>,
+    started_at: i64,
+    written_at: i64,
+    finished: bool,
+    tokens: Option<u64>,
+) -> Subagent {
+    Subagent {
+        id: id.into(),
+        depth,
+        description: description.into(),
+        agent_type: agent_type.into(),
+        model: model.map(str::to_string),
+        started_at: Some(started_at),
+        written_at,
+        finished,
+        tokens,
+    }
+}
+
+/// The recorded fleet with subagents read: the pantry worker runs two (one
+/// nested) and has one finished, a bookshop worker has only a finished one,
+/// and the other bookshop worker runs on codex.
+fn with_subagents() -> Snapshot {
+    let mut s = snapshot();
+    let now = s.now;
+    s.subagents.insert(
+        "pantry-tour-followups".into(),
+        Subagents::Read(vec![
+            subagent(
+                "a1",
+                1,
+                "Survey the pantry schema",
+                "general-purpose",
+                Some("claude-opus-5-5"),
+                now - 1800,
+                now - 30,
+                false,
+                Some(237_412),
+            ),
+            subagent(
+                "c3",
+                2,
+                "Check one table",
+                "Explore",
+                Some("claude-haiku-5"),
+                now - 600,
+                now - 10,
+                false,
+                Some(18_200),
+            ),
+            subagent(
+                "b2",
+                1,
+                "Draft the release notes",
+                "general-purpose",
+                Some("claude-sonnet-5"),
+                now - 3600,
+                now - 1500,
+                true,
+                Some(1_204_000),
+            ),
+        ]),
+    );
+    s.subagents.insert(
+        "bs-p1a-parity-copy".into(),
+        Subagents::Read(vec![subagent(
+            "d4",
+            1,
+            "Compare the copy deck",
+            "general-purpose",
+            None,
+            now - 7200,
+            now - 5000,
+            true,
+            None,
+        )]),
+    );
+    let fleet = s.fleet.as_mut().unwrap();
+    let codex = fleet
+        .workers
+        .iter_mut()
+        .find(|w| w.id == "bs-p1b-headers-hero")
+        .unwrap();
+    codex.harness = "codex".into();
+    s.subagents
+        .insert("bs-p1b-headers-hero".into(), Subagents::Unavailable);
+    s
+}
+
+#[test]
+fn subagents_on_the_roster_100() {
+    utc();
+    let s = with_subagents();
+    insta::assert_snapshot!(draw(&s, &app_for(&s), 100, 34).backend());
+}
+
+#[test]
+fn subagents_in_the_detail_180() {
+    utc();
+    let s = with_subagents();
+    let mut app = app_for(&s);
+    open(&s, &mut app, "pantry-tour-followups");
+    insta::assert_snapshot!(draw(&s, &app, 180, 44).backend());
+}
+
+#[test]
+fn a_worker_row_counts_running_of_all_its_subagents() {
+    utc();
+    let s = with_subagents();
+    let term = draw(&s, &app_for(&s), 180, 44);
+    assert!(row_text(&term, "nm ci round 2").contains("\u{21b3}2/3"));
+    assert!(row_text(&term, "nm test starting").contains("\u{21b3}0/1"));
+    // No count for a worker whose harness has no reader, nor for one with
+    // no subagents.
+    assert!(!row_text(&term, "no-mistakes fix round").contains('\u{21b3}'));
+    assert!(!row_text(&term, "needs you (layout-pick)").contains('\u{21b3}'));
+    // Only running subagents get a row, the nested one indented further.
+    let text = term.backend().to_string();
+    let survey = row_text(&term, "Survey the pantry schema");
+    let check = row_text(&term, "Check one table");
+    let indent = |l: &str| l.find(['\u{25d0}', '\u{25cf}']).unwrap();
+    assert_eq!(indent(&check), indent(&survey) + 2, "{text}");
+    assert!(
+        survey.contains("claude-opus-5-5") && survey.contains("30m") && survey.contains("237k")
+    );
+    assert!(!text.contains("Draft the release notes"), "{text}");
+    assert!(!text.contains("Compare the copy deck"), "{text}");
+}
+
+#[test]
+fn the_running_threshold_applies_at_once() {
+    utc();
+    let s = with_subagents();
+    let mut app = app_for(&s);
+    app.thresholds.subagent_running_secs = 20;
+    let term = draw(&s, &app, 180, 44);
+    assert!(row_text(&term, "nm ci round 2").contains("\u{21b3}1/3"));
+    assert!(
+        !term
+            .backend()
+            .to_string()
+            .contains("Survey the pantry schema")
+    );
+}
+
+#[test]
+fn the_detail_lists_every_subagent_or_says_why_it_cannot() {
+    utc();
+    let s = with_subagents();
+    let mut app = app_for(&s);
+    open(&s, &mut app, "pantry-tour-followups");
+    let text = draw(&s, &app, 180, 44).backend().to_string();
+    assert!(text.contains("Draft the release notes"), "{text}");
+    assert!(text.contains("1.2M"), "{text}");
+    let mut app = app_for(&s);
+    open(&s, &mut app, "bs-p1b-headers-hero");
+    let term = draw(&s, &app, 180, 44);
+    row_text(
+        &term,
+        "subagent details are not available for codex workers yet",
+    );
 }

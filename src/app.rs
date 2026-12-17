@@ -2,8 +2,8 @@
 
 use crate::config::{self, Overrides, Panel, Settings};
 use crate::model::{
-    CheckState, Pipeline, PrChecks, RunnerThresholds, Snapshot, Stale, Thresholds, Worker,
-    WorkerState, classify,
+    CheckState, Pipeline, PrChecks, RunnerThresholds, Snapshot, Stale, Subagents, Thresholds,
+    Worker, WorkerState, classify,
 };
 use crate::options::{self, Category, Item, RunnerList, Target};
 use std::collections::{BTreeMap, BTreeSet};
@@ -577,6 +577,8 @@ pub struct Row<'a> {
     pub pipeline: Option<&'a Pipeline>,
     pub pr: Option<&'a PrChecks>,
     pub stale: Option<Stale>,
+    /// Its subagents, once they have been read.
+    pub subagents: Option<&'a Subagents>,
 }
 
 impl Row<'_> {
@@ -722,6 +724,7 @@ pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
                 pipeline,
                 pr: pr_url.and_then(|u| snap.prs.get(u)),
                 stale,
+                subagents: snap.subagents.get(&w.id),
             }
         })
         .collect();
