@@ -12,7 +12,7 @@ pub mod theme;
 use crate::app::{App, Row, visible_rows};
 use crate::config::Panel;
 use crate::model::{
-    CheckState, PrChecks, Snapshot, StaleKind, StepStatus, Thresholds, WorkerState,
+    BacklogItem, CheckState, PrChecks, Snapshot, StaleKind, StepStatus, Thresholds, WorkerState,
 };
 use crate::timefmt;
 use ratatui::Frame;
@@ -795,10 +795,10 @@ fn summary_at(view: &View, rows: &[Row], level: u8) -> Vec<Span<'static>> {
         t.dim(),
     );
     if let Some(f) = &view.snap.fleet
-        && !f.held.is_empty()
+        && f.held().next().is_some()
     {
-        let oldest = f.held.iter().filter_map(|h| h.age_days).max();
-        let mut text = format!("{} {} held calls", t.flag(), f.held.len());
+        let oldest = f.held().filter_map(|h| h.hold_age_days).max();
+        let mut text = format!("{} {} held calls", t.flag(), f.held().count());
         if let (Some(d), true) = (oldest, level < 1) {
             text.push_str(&format!(" (oldest {d}d)"));
         }
@@ -925,7 +925,7 @@ fn roster(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
     top.push(Content::Line(cols.header(t)));
 
     let mut bottom: Vec<Content> = Vec::new();
-    if let Some(next) = view.snap.fleet.as_ref().and_then(|f| f.next.clone()) {
+    if let Some(next) = view.snap.fleet.as_ref().and_then(|f| f.next()) {
         bottom.push(Content::Sep);
         bottom.push(Content::Line(fit(
             vec![
@@ -1311,11 +1311,11 @@ fn held_panel(view: &View, buf: &mut Buffer, area: Rect) {
     let t = &view.theme;
     let w = area.width.saturating_sub(4) as usize;
     let rows = area.height.saturating_sub(2) as usize;
-    let held = view
+    let held: Vec<&BacklogItem> = view
         .snap
         .fleet
         .as_ref()
-        .map(|f| f.held.clone())
+        .map(|f| f.held().collect())
         .unwrap_or_default();
     let mut lines = Vec::new();
     if held.is_empty() {
@@ -1332,7 +1332,7 @@ fn held_panel(view: &View, buf: &mut Buffer, area: Rect) {
         held.len()
     };
     for h in held.iter().take(shown) {
-        let age = h.age_days.map(|d| format!("{d}d")).unwrap_or_default();
+        let age = h.hold_age_days.map(|d| format!("{d}d")).unwrap_or_default();
         let l = vec![
             span(format!("{} ", t.flag()), t.captain()),
             span(rpad(&h.id, w.saturating_sub(6)), t.plain()),
