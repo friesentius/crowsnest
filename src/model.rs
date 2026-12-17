@@ -953,17 +953,22 @@ pub struct Thresholds {
     pub parked_secs: i64,
     /// How long after a declared wait ends before the worker is flagged.
     pub wait_grace_secs: i64,
+    /// An unfinished subagent whose transcript was written this recently
+    /// is running.
+    pub subagent_running_secs: i64,
 }
 
 impl Thresholds {
     pub const DEFAULT_PARKED_SECS: i64 = 10 * 60;
     pub const DEFAULT_WAIT_GRACE_SECS: i64 = 5 * 60;
+    pub const DEFAULT_SUBAGENT_RUNNING_SECS: i64 = 2 * 60;
 
     pub fn new(stale_secs: i64) -> Self {
         Thresholds {
             stale_secs,
             parked_secs: Self::DEFAULT_PARKED_SECS,
             wait_grace_secs: Self::DEFAULT_WAIT_GRACE_SECS,
+            subagent_running_secs: Self::DEFAULT_SUBAGENT_RUNNING_SECS,
         }
     }
 }

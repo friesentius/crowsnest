@@ -959,8 +959,13 @@ mod tests {
         app.apply(Action::Change { up: true }, &s);
         assert_eq!(app.settings.parked_minutes, 10);
         assert_eq!(app.thresholds.parked_secs, 180);
-        // Two rows on, the runner stall threshold, also applied at once.
+        // Two rows on, the subagent running threshold, applied at once.
         app.apply(Action::Down, &s);
+        app.apply(Action::Down, &s);
+        app.apply(Action::Change { up: true }, &s);
+        assert_eq!(app.settings.subagent_running_minutes, 3);
+        assert_eq!(app.thresholds.subagent_running_secs, 3 * 60);
+        // Then the runner stall threshold, also applied at once.
         app.apply(Action::Down, &s);
         app.apply(Action::Change { up: true }, &s);
         assert_eq!(app.settings.runner_silent_minutes, 15);

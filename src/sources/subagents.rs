@@ -69,6 +69,8 @@ pub fn targets(fleet: &Fleet) -> Vec<Target> {
 pub struct SubagentRead {
     pub subagents: BTreeMap<String, Subagents>,
     pub errors: Vec<String>,
+    /// How many workers could not be read at all.
+    pub failed: usize,
 }
 
 /// What is kept of one transcript between reads.
@@ -151,6 +153,7 @@ impl SubagentReader {
         let mut out = SubagentRead {
             subagents: BTreeMap::new(),
             errors: Vec::new(),
+            failed: 0,
         };
         let mut live = Vec::new();
         for t in targets {
@@ -167,6 +170,7 @@ impl SubagentReader {
                     out.subagents.insert(t.id.clone(), s);
                 }
                 Err(e) => {
+                    out.failed += 1;
                     out.errors.push(format!("{}: {e}", t.id));
                     if let Some(prev) = self.last.get(&t.id) {
                         out.subagents.insert(t.id.clone(), prev.clone());
