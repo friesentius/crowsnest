@@ -39,8 +39,8 @@ pub fn action(code: KeyCode, mods: KeyModifiers, mode: Mode) -> Option<Action> {
         _ if menu => return menu_action(code),
         KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => Action::Toggle,
         KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left => Action::Collapse,
-        KeyCode::Char('f') => Action::Screen,
-        KeyCode::Char('v') => Action::Filter,
+        KeyCode::Char('s') => Action::Screen,
+        KeyCode::Char('f') => Action::Filter,
         KeyCode::Char('r') => Action::Refresh,
         KeyCode::Char('p') => Action::Pause,
         KeyCode::Char('?') => Action::Help,
@@ -101,8 +101,9 @@ mod tests {
         assert_eq!(key(KeyCode::Left, false), Some(Action::Collapse));
         assert_eq!(key(KeyCode::Char('q'), false), Some(Action::Quit));
         assert_eq!(key(KeyCode::Tab, false), Some(Action::Focus));
-        assert_eq!(key(KeyCode::Char('f'), false), Some(Action::Screen));
-        assert_eq!(key(KeyCode::Char('v'), false), Some(Action::Filter));
+        assert_eq!(key(KeyCode::Char('s'), false), Some(Action::Screen));
+        assert_eq!(key(KeyCode::Char('f'), false), Some(Action::Filter));
+        assert_eq!(key(KeyCode::Char('v'), false), None);
     }
 
     #[test]
@@ -134,7 +135,7 @@ mod tests {
             assert_eq!(key(close, true), Some(Action::Options), "{close:?} closes");
         }
         assert_eq!(key(KeyCode::Char('f'), true), None, "no roster keys");
-        assert_eq!(key(KeyCode::Char('v'), true), None);
+        assert_eq!(key(KeyCode::Char('s'), true), None);
         assert_eq!(
             action(KeyCode::Char('c'), KeyModifiers::CONTROL, Mode::Menu),
             Some(Action::Quit)
