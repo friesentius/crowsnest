@@ -2,7 +2,7 @@
 source: tests/render.rs
 expression: "options_menu_at(100, 40)"
 ---
-"╭ ¹crowsnest firstmate @ deckhand ────────────────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮"
+"╭ ¹crowsnest · Workers firstmate @ deckhand ──────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮"
 "│  ? 1 asking you    ◐ 3 working   ✓ 0 done   ○ 2 idle   ⚑ 8 held calls (oldest 8d)                │"
 "├──────────────────────────────────────────────────────────────────────────────────────────────────┤"
 "│   STATE      TASK                  PROJECT        PIPELINE  STEP            PR · CI          AGE │"
@@ -41,4 +41,4 @@ expression: "options_menu_at(100, 40)"
 "│                               ││ disk / 61%  /home 78%          ││ copilot completi… ━─────   9% │"
 "│                               ││ psi  mem 0.4%  cpu 6.1%        ││ copilot chat      ──────   0% │"
 "╰───────────────────────────────╯╰────────────────────────────────╯╰───────────────────────────────╯"
-" ↑↓  select  ⏎  detail  tab  runners  o  options  ?  help  q  quit            nm 9s gh 25s quota 2m "
+" ↑↓  select  ⏎  detail  tab  runners  f  fleet  ?  help  q  quit              nm 9s gh 25s quota 2m "

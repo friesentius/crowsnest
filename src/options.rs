@@ -165,6 +165,7 @@ pub fn items(
             Setting::StaleMinutes,
             Setting::ParkedMinutes,
             Setting::WaitGraceMinutes,
+            Setting::SubagentRunningMinutes,
             Setting::RunnerSilentMinutes,
             Setting::RunnerOverdueFactor,
             Setting::RunnerPickupMinutes,
@@ -420,6 +421,7 @@ fn value_text(s: Setting, v: u64) -> String {
         Setting::StaleMinutes
         | Setting::ParkedMinutes
         | Setting::WaitGraceMinutes
+        | Setting::SubagentRunningMinutes
         | Setting::RunnerSilentMinutes
         | Setting::RunnerPickupMinutes => format!("{v} min"),
         Setting::RunnerOverdueFactor => format!("{}x", s.show(v)),
@@ -444,6 +446,10 @@ fn setting_item(s: Setting, file: &Settings, overrides: &Overrides) -> Item {
         Setting::WaitGraceMinutes => (
             "wait grace",
             "How long after a worker's declared wait ends before its row is flagged.",
+        ),
+        Setting::SubagentRunningMinutes => (
+            "subagent running",
+            "A subagent that has not finished and whose transcript was written this recently counts as running: it gets its own row under its worker.",
         ),
         Setting::RunnerSilentMinutes => (
             "runner stalled after",

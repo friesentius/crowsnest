@@ -70,6 +70,7 @@ pub enum Setting {
     StaleMinutes,
     ParkedMinutes,
     WaitGraceMinutes,
+    SubagentRunningMinutes,
     RunnerSilentMinutes,
     RunnerOverdueFactor,
     RunnerPickupMinutes,
@@ -81,10 +82,11 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 11] = [
+    pub const ALL: [Setting; 12] = [
         Setting::StaleMinutes,
         Setting::ParkedMinutes,
         Setting::WaitGraceMinutes,
+        Setting::SubagentRunningMinutes,
         Setting::RunnerSilentMinutes,
         Setting::RunnerOverdueFactor,
         Setting::RunnerPickupMinutes,
@@ -108,6 +110,7 @@ impl Setting {
             Setting::StaleMinutes => "stale_minutes",
             Setting::ParkedMinutes => "parked_minutes",
             Setting::WaitGraceMinutes => "wait_grace_minutes",
+            Setting::SubagentRunningMinutes => "subagent_running_minutes",
             Setting::RunnerSilentMinutes => "runner_silent_minutes",
             Setting::RunnerOverdueFactor => "runner_overdue_factor",
             Setting::RunnerPickupMinutes => "runner_pickup_minutes",
@@ -125,6 +128,7 @@ impl Setting {
             Setting::StaleMinutes => "--stale-minutes",
             Setting::ParkedMinutes => "--parked-minutes",
             Setting::WaitGraceMinutes => "--wait-grace-minutes",
+            Setting::SubagentRunningMinutes => "--subagent-running-minutes",
             Setting::RunnerSilentMinutes => "--runner-silent-minutes",
             Setting::RunnerOverdueFactor => "--runner-overdue-factor",
             Setting::RunnerPickupMinutes => "--runner-pickup-minutes",
@@ -155,6 +159,7 @@ impl Setting {
         match self {
             Setting::StaleMinutes | Setting::ParkedMinutes => (1, 1440),
             Setting::WaitGraceMinutes => (0, 1440),
+            Setting::SubagentRunningMinutes => (1, 1440),
             Setting::RunnerSilentMinutes | Setting::RunnerPickupMinutes => (1, 1440),
             Setting::RunnerOverdueFactor => (100, 10_000),
             Setting::RunnerIdleCpuSeconds => (0, 360_000),
@@ -171,6 +176,7 @@ impl Setting {
             Setting::StaleMinutes => &[5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 480],
             Setting::ParkedMinutes => &[1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 120],
             Setting::WaitGraceMinutes => &[0, 1, 2, 5, 10, 15, 30, 60],
+            Setting::SubagentRunningMinutes => &[1, 2, 3, 5, 10, 15, 30, 60],
             Setting::RunnerSilentMinutes => &[2, 3, 5, 10, 15, 20, 30, 60],
             Setting::RunnerOverdueFactor => &[125, 150, 175, 200, 250, 300, 400, 500],
             Setting::RunnerPickupMinutes => &[1, 2, 3, 5, 10, 15, 30, 60],
@@ -212,6 +218,7 @@ impl Setting {
             Setting::StaleMinutes => s.stale_minutes,
             Setting::ParkedMinutes => s.parked_minutes,
             Setting::WaitGraceMinutes => s.wait_grace_minutes,
+            Setting::SubagentRunningMinutes => s.subagent_running_minutes,
             Setting::RunnerSilentMinutes => s.runner_silent_minutes,
             Setting::RunnerOverdueFactor => s.runner_overdue_hundredths,
             Setting::RunnerPickupMinutes => s.runner_pickup_minutes,
@@ -228,6 +235,7 @@ impl Setting {
             Setting::StaleMinutes => s.stale_minutes = v,
             Setting::ParkedMinutes => s.parked_minutes = v,
             Setting::WaitGraceMinutes => s.wait_grace_minutes = v,
+            Setting::SubagentRunningMinutes => s.subagent_running_minutes = v,
             Setting::RunnerSilentMinutes => s.runner_silent_minutes = v,
             Setting::RunnerOverdueFactor => s.runner_overdue_hundredths = v,
             Setting::RunnerPickupMinutes => s.runner_pickup_minutes = v,
@@ -275,6 +283,7 @@ pub struct Settings {
     pub stale_minutes: u64,
     pub parked_minutes: u64,
     pub wait_grace_minutes: u64,
+    pub subagent_running_minutes: u64,
     pub runner_silent_minutes: u64,
     /// The runner overdue factor, in hundredths.
     pub runner_overdue_hundredths: u64,
@@ -298,6 +307,7 @@ impl Default for Settings {
             stale_minutes: 30,
             parked_minutes: (Thresholds::DEFAULT_PARKED_SECS / 60) as u64,
             wait_grace_minutes: (Thresholds::DEFAULT_WAIT_GRACE_SECS / 60) as u64,
+            subagent_running_minutes: (Thresholds::DEFAULT_SUBAGENT_RUNNING_SECS / 60) as u64,
             runner_silent_minutes: (runner.silent_secs / 60) as u64,
             runner_overdue_hundredths: (runner.overdue_factor * 100.0).round() as u64,
             runner_pickup_minutes: (runner.pickup_secs / 60) as u64,
@@ -317,6 +327,7 @@ impl Settings {
             stale_secs: self.stale_minutes as i64 * 60,
             parked_secs: self.parked_minutes as i64 * 60,
             wait_grace_secs: self.wait_grace_minutes as i64 * 60,
+            subagent_running_secs: self.subagent_running_minutes as i64 * 60,
         }
     }
 
