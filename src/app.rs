@@ -500,6 +500,14 @@ impl App {
         self.screen == Screen::Fleet && self.settings.shown(Panel::Roster)
     }
 
+    /// The project the backlog is filtered to, while it is still in the
+    /// fleet; a project with nothing left reads as all projects.
+    pub fn fleet_project(&self, fleet: &Fleet) -> Option<&str> {
+        self.project
+            .as_deref()
+            .filter(|p| project_counts(fleet).1.iter().any(|r| r.name == *p))
+    }
+
     /// Keys on the Fleet screen.
     fn apply_fleet(&mut self, action: Action, snap: &Snapshot) -> bool {
         let Some(fleet) = &snap.fleet else {
@@ -529,13 +537,14 @@ impl App {
                 let names: Vec<Option<String>> = std::iter::once(None)
                     .chain(project_counts(fleet).1.into_iter().map(|p| Some(p.name)))
                     .collect();
-                let idx = names.iter().position(|n| *n == self.project).unwrap_or(0);
+                let current = self.fleet_project(fleet).map(str::to_string);
+                let idx = names.iter().position(|n| *n == current).unwrap_or(0);
                 if let Some(to) = step(action, idx, names.len()) {
                     self.project = names[to].clone();
                 }
             }
             _ => {
-                let keys: Vec<String> = fleet_rows(fleet, self.project.as_deref())
+                let keys: Vec<String> = fleet_rows(fleet, self.fleet_project(fleet))
                     .iter()
                     .map(FleetRow::key)
                     .collect();
@@ -1214,6 +1223,28 @@ mod tests {
         assert_eq!(app.screen, Screen::Workers);
         app.apply(Action::Filter, &s);
         assert_eq!(app.filter, Filter::Active);
+    }
+
+    #[test]
+    fn a_project_gone_from_the_fleet_filters_nothing() {
+        let mut s = backlog_snap();
+        let mut app = App::default();
+        app.apply(Action::Screen, &s);
+        app.apply(Action::Bottom, &s);
+        assert_eq!(app.project.as_deref(), Some("p2"));
+        // p2's held item and report go; p2 leaves the table.
+        let fleet = s.fleet.as_mut().unwrap();
+        fleet.backlog.retain(|b| b.id != "h1");
+        fleet.reports.clear();
+        assert_eq!(app.fleet_project(s.fleet.as_ref().unwrap()), None);
+        // The backlog keys move over every project's rows, as shown.
+        app.apply(Action::Focus, &s);
+        app.apply(Action::Down, &s);
+        assert_eq!(app.backlog.as_deref(), Some("q1"));
+        // The table reads as "all projects": Down picks the first project.
+        app.apply(Action::Focus, &s);
+        app.apply(Action::Down, &s);
+        assert_eq!(app.project.as_deref(), Some("p1"));
     }
 
     #[test]

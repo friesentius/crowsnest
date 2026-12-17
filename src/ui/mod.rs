@@ -1550,7 +1550,12 @@ fn footer(view: &View, buf: &mut Buffer, area: Rect) {
     ]);
     let mut right: Vec<Span<'static>> = Vec::new();
     if view.app.fleet_shown() {
-        if let Some(p) = &view.app.project {
+        if let Some(p) = view
+            .snap
+            .fleet
+            .as_ref()
+            .and_then(|f| view.app.fleet_project(f))
+        {
             right.push(span(format!("project: {p}  "), t.bold()));
         }
     } else if view.app.filter != crate::app::Filter::All {

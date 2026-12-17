@@ -60,39 +60,42 @@ pub(super) fn panel(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
 /// The lines that fit in `h` rows, scrolled so the selected one (a list
 /// of lines and the index of the selected range) shows whole.
 fn window(list: Listing, h: usize) -> Vec<Line<'static>> {
-    let Listing {
-        mut lines,
-        sel,
-        head,
-    } = list;
-    if lines.len() <= h {
+    let Listing { lines, sel, head } = list;
+    let n = lines.len();
+    if n <= h {
         return lines;
     }
-    let (from, to) = sel.unwrap_or((0, 0));
-    // Keep the header and the selection, with as much after it as fits.
     let head = head.min(h);
     let body = h - head;
-    let start = if to > head + body {
-        (to - body).min(from.max(head))
-    } else {
-        head
+    let (from, to) = sel.unwrap_or((head, head));
+    let from = from.max(head);
+    // Say what scrolled away on a line of its own at that edge, when
+    // there is room for both and a line between.
+    let marks = body >= 3;
+    let end_of = |start: usize| {
+        let room = body - usize::from(marks && start > head);
+        if start + room >= n {
+            n
+        } else {
+            start + room - usize::from(marks)
+        }
     };
-    let below = lines.len() - (start + body).min(lines.len());
-    let mut out: Vec<Line<'static>> = lines.drain(..head).collect();
-    out.extend(lines.into_iter().skip(start - head).take(body));
-    // Say what scrolled away, in place of the line at that edge.
+    // The first start that shows the selection whole, or its top.
+    let start = (head..from).find(|&s| end_of(s) >= to).unwrap_or(from);
+    let end = end_of(start);
     let more = |text: &str| {
         Line::from(span(
             format!("  {text}"),
             Style::new().add_modifier(Modifier::DIM),
         ))
     };
-    if below > 0 && out.len() > head + 1 {
-        out.pop();
-        out.push(more("more below"));
+    let mut out: Vec<Line<'static>> = lines[..head].to_vec();
+    if marks && start > head {
+        out.push(more("more above"));
     }
-    if start > head && out.len() > head + 1 {
-        out[head] = more("more above");
+    out.extend_from_slice(&lines[start..end]);
+    if marks && end < n {
+        out.push(more("more below"));
     }
     out
 }
@@ -123,9 +126,7 @@ fn projects(view: &View, fleet: &Fleet, w: usize) -> Listing {
     }
     let mut lines = vec![Line::from(span(head, t.dim().add_modifier(Modifier::BOLD)))];
     let (all, rows) = project_counts(fleet);
-    let selected = view.app.project.as_deref();
-    // A project filter that no longer has anything reads as all projects.
-    let selected = selected.filter(|p| rows.iter().any(|r| r.name == *p));
+    let selected = view.app.fleet_project(fleet);
     let mut sel = None;
     for (name, c) in std::iter::once((None, &all)).chain(rows.iter().map(|r| (Some(&*r.name), r))) {
         let on = name == selected;
@@ -173,11 +174,7 @@ fn project_line(
 fn backlog(view: &View, fleet: &Fleet, w: usize) -> Listing {
     let t = &view.theme;
     let focused = view.app.fleet_focus == FleetFocus::Backlog;
-    let project = view
-        .app
-        .project
-        .as_deref()
-        .filter(|p| project_counts(fleet).1.iter().any(|r| r.name == *p));
+    let project = view.app.fleet_project(fleet);
     let groups = fleet_groups(fleet, project);
     let keys: Vec<String> = groups
         .iter()
@@ -433,4 +430,55 @@ fn wrap(text: &str, w: usize) -> Vec<String> {
         lines.push(String::new());
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(lines: &[Line]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect()
+    }
+
+    fn listing(n: usize, head: usize, sel: Option<(usize, usize)>) -> Listing {
+        Listing {
+            lines: (0..n).map(|i| Line::from(format!("l{i}"))).collect(),
+            sel,
+            head,
+        }
+    }
+
+    #[test]
+    fn the_window_keeps_the_selection_off_its_more_lines() {
+        // 20 lines in 10 rows, line 12 selected: it shows, between the
+        // two marks, and the window is no taller than its rows.
+        let out = texts(&window(listing(20, 0, Some((12, 13))), 10));
+        assert_eq!(out.len(), 10);
+        assert_eq!(out[0], "  more above");
+        assert_eq!(out[9], "  more below");
+        assert!(out[1..9].contains(&"l12".to_string()));
+        // Every selection of a table with a header shows, below it.
+        for i in 1..20 {
+            let out = texts(&window(listing(20, 1, Some((i, i + 1))), 6));
+            assert_eq!(out.len(), 6);
+            assert_eq!(out[0], "l0");
+            assert!(out.contains(&format!("l{i}")), "row {i}: {out:?}");
+        }
+        // A selection taller than the window shows its top line.
+        let out = texts(&window(listing(20, 0, Some((5, 15))), 6));
+        assert_eq!(out[0], "  more above");
+        assert_eq!(out[1], "l5");
+        assert_eq!(out[5], "  more below");
+        // The last line, with nothing below, ends the window.
+        let out = texts(&window(listing(20, 0, Some((19, 20))), 6));
+        assert_eq!(out.last().map(String::as_str), Some("l19"));
+    }
 }
