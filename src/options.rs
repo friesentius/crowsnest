@@ -116,6 +116,8 @@ pub enum Target {
     },
     /// A `[usage] hidden` entry quota-axi is not reporting right now.
     Absent(String),
+    /// `[usage] target`: the even-pace tick on each usage bar.
+    UsageTarget,
     Setting(Setting),
 }
 
@@ -360,7 +362,16 @@ fn panel_about(p: Panel) -> &'static str {
 }
 
 fn usage_items(file: &Settings, quota: &[QuotaWindow]) -> Vec<Item> {
-    let mut out = Vec::new();
+    let mut out = vec![Item {
+        target: Target::UsageTarget,
+        label: "target".into(),
+        detail: String::new(),
+        value: if file.usage_target { "on" } else { "off" }.into(),
+        on: file.usage_target,
+        locked: None,
+        about: "A tick on each usage bar where use would be at an even pace: how much of the window's time has passed (92% through the week, a tick at 92%). Fill past it is ahead of pace. A window quota-axi gives no time for has none."
+            .into(),
+    }];
     let mut providers: Vec<&str> = Vec::new();
     for w in quota {
         if !providers.contains(&w.provider.as_str()) {
@@ -534,6 +545,7 @@ pub fn change(target: &Target, file: &mut Settings, overrides: &Overrides, up: b
             toggle(&mut file.hidden_usage, usage_key(provider, id));
         }
         Target::Absent(key) => return file.hidden_usage.remove(key),
+        Target::UsageTarget => file.usage_target = !file.usage_target,
         Target::RunnerProcesses => file.runners.processes = !file.runners.processes,
         Target::RunnerEntry(list, key) => {
             let r = &mut file.runners;
@@ -591,6 +603,7 @@ mod tests {
         assert_eq!(
             labels,
             [
+                "target",
                 "claude",
                 "  five hour",
                 "  seven day",
@@ -599,10 +612,11 @@ mod tests {
                 "codex"
             ]
         );
-        assert_eq!(rows[4].detail, "100% used");
-        assert_eq!(rows[4].value, "hidden", "hidden with its provider");
-        assert!(rows[4].locked.is_some());
-        assert_eq!(rows[5].target, Target::Absent("codex".into()));
+        assert_eq!((rows[0].value.as_str(), rows[0].on), ("on", true));
+        assert_eq!(rows[5].detail, "100% used");
+        assert_eq!(rows[5].value, "hidden", "hidden with its provider");
+        assert!(rows[5].locked.is_some());
+        assert_eq!(rows[6].target, Target::Absent("codex".into()));
     }
 
     #[test]
@@ -632,6 +646,13 @@ mod tests {
             true
         ));
         assert!(!file.hidden_usage.contains("copilot"));
+        assert!(change(&Target::UsageTarget, &mut file, &none, true));
+        assert!(!file.usage_target);
+        let row = &items(Category::Usage, &file, &none, &[])[0];
+        assert_eq!((row.label.as_str(), row.value.as_str()), ("target", "off"));
+        assert!(!row.on, "drawn dimmed while off");
+        assert!(change(&Target::UsageTarget, &mut file, &none, false));
+        assert!(file.usage_target);
 
         let stale = Target::Setting(Setting::StaleMinutes);
         assert!(change(&stale, &mut file, &none, true));

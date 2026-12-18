@@ -760,6 +760,10 @@ pub struct QuotaWindow {
     /// When quota-axi projects the window runs out, for a window that is
     /// `short`.
     pub runs_out_at: Option<i64>,
+    /// How much of the window's time had passed when quota-axi read it, 0 to
+    /// 100: the percent used at an even pace, drawn as the bar's target.
+    /// None when quota-axi gives neither it nor the window's length.
+    pub elapsed_pct: Option<f64>,
 }
 
 /// GitHub's counters for one budget of the `gh` login, from the headers of

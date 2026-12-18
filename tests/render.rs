@@ -2072,6 +2072,82 @@ fn a_window_spent_faster_than_its_clock_says_when_it_runs_out() {
 }
 
 #[test]
+fn usage_bars_tick_where_an_even_pace_would_be() {
+    utc();
+    let s = snapshot();
+    let full = "\u{2501}";
+    let empty = "\u{2500}";
+    let tick = "\u{2502}";
+    // The side panels' width: 6 cells. The session is 87% through its
+    // time with 41% used, the week 79% through.
+    let narrow = draw_light(&s, &app_for(&s), 100, 34);
+    let session = format!("{}{}{tick}  41%", full.repeat(2), empty.repeat(3));
+    assert!(
+        lines_with(&narrow, "claude session")[0].contains(&session),
+        "{narrow}"
+    );
+    // With the roster hidden the panel has room for 12 cells, and the labels
+    // and reset times keep theirs.
+    let roomy = with_settings(&s, hide(&[Panel::Roster], &[]), Overrides::default(), None);
+    let term = draw(&s, &roomy, 180, 44);
+    let wide = term.backend().to_string();
+    let session = format!(
+        "claude session           {}{}{tick}{empty}  41%  \u{21bb} 15:20",
+        full.repeat(5),
+        empty.repeat(5)
+    );
+    assert!(
+        lines_with(&wide, "claude session")[0].contains(&session),
+        "{wide}"
+    );
+    // Copilot gives no time for its windows: no tick.
+    assert!(
+        lines_with(&wide, "copilot chat")[0].contains(&format!("{}   0%", empty.repeat(12))),
+        "{wide}"
+    );
+    // The tick has a colour of its own, one per claude window.
+    let buf = term.backend().buffer();
+    let ticks = (0..buf.area.height)
+        .flat_map(|y| (0..buf.area.width).map(move |x| &buf[(x, y)]))
+        .filter(|c| {
+            c.symbol() == tick && c.fg == Color::Cyan && c.modifier.contains(Modifier::BOLD)
+        })
+        .count();
+    assert_eq!(ticks, 3, "{wide}");
+    // Turned off, the bars are as before.
+    let mut off = hide(&[Panel::Roster], &[]);
+    off.usage_target = false;
+    let plain = draw_light(
+        &s,
+        &with_settings(&s, off, Overrides::default(), None),
+        180,
+        44,
+    );
+    let session = format!("{}{}  41%", full.repeat(5), empty.repeat(7));
+    assert!(
+        lines_with(&plain, "claude session")[0].contains(&session),
+        "{plain}"
+    );
+}
+
+#[test]
+fn the_usage_options_keep_the_target_row_without_windows() {
+    utc();
+    let mut s = snapshot();
+    s.quota.clear();
+    let app = with_settings(
+        &s,
+        Settings::default(),
+        Overrides::default(),
+        Some((Category::Usage, "target")),
+    );
+    let text = draw_light(&s, &app, 180, 50);
+    let target = lines_with(&text, " target ");
+    assert!(target[0].contains("\u{25c2} on "), "{text}");
+    assert!(text.contains("no usage windows reported yet"), "{text}");
+}
+
+#[test]
 fn a_run_out_projected_from_little_use_is_shown_to_the_hour() {
     utc();
     // 4% of the week used: whole percents make the minutes meaningless.

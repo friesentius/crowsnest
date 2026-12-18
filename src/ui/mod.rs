@@ -136,11 +136,46 @@ fn wrap_items(
 }
 
 fn bar(theme: &Theme, pct: f64, n: usize, style: Style) -> Vec<Span<'static>> {
+    target_bar(theme, pct, n, style, None)
+}
+
+/// The cell of an `n`-cell bar that `pct` falls in: cell `i` holds
+/// `i/n` up to `(i+1)/n`, and 100% is the last cell.
+fn bar_cell(pct: f64, n: usize) -> usize {
+    let at = (pct.clamp(0.0, 100.0) / 100.0 * n as f64).floor() as usize;
+    at.min(n.saturating_sub(1))
+}
+
+/// A bar `pct` full, with a tick in the cell where `target` falls, drawn
+/// over the cell whether it is filled or not.
+fn target_bar(
+    theme: &Theme,
+    pct: f64,
+    n: usize,
+    style: Style,
+    target: Option<f64>,
+) -> Vec<Span<'static>> {
     let full = ((pct.clamp(0.0, 100.0) / 100.0) * n as f64).round() as usize;
-    vec![
-        span(theme.bar_full().repeat(full), style),
-        span(theme.bar_empty().repeat(n - full), theme.dim()),
-    ]
+    let mut out = Vec::new();
+    // Cells `from..to`, filled up to `full`.
+    let cells = |from: usize, to: usize, out: &mut Vec<Span<'static>>| {
+        let edge = full.clamp(from, to);
+        if edge > from {
+            out.push(span(theme.bar_full().repeat(edge - from), style));
+        }
+        if to > edge {
+            out.push(span(theme.bar_empty().repeat(to - edge), theme.dim()));
+        }
+    };
+    match target.filter(|_| n > 0).map(|t| bar_cell(t, n)) {
+        Some(at) => {
+            cells(0, at, &mut out);
+            out.push(span(theme.target_glyph(), theme.target()));
+            cells(at + 1, n, &mut out);
+        }
+        None => cells(0, n, &mut out),
+    }
+    out
 }
 
 fn gib(bytes: u64) -> String {
@@ -1310,6 +1345,25 @@ fn panel_mark(t: &Theme, p: Panel) -> &'static str {
 /// a projection made from so little use mean nothing.
 const COARSE_PROJECTION_BELOW: f64 = 20.0;
 
+/// A usage bar's cells: narrow, or wide where the panel has room for it.
+const BAR_NARROW: usize = 6;
+const BAR_WIDE: usize = 12;
+/// The most a usage label is given.
+const LABEL_MAX: usize = 24;
+
+/// How many cells the usage bars get in a line `w` wide that keeps `fixed`
+/// for its other columns: wide only when the longest label (up to the most
+/// a label is given) still fits beside it, so labels and the reset column
+/// are never cut to widen the bar.
+fn usage_bar_cells(w: usize, fixed: usize, longest_label: usize) -> usize {
+    let label = longest_label.clamp(6, LABEL_MAX);
+    if w >= label + BAR_WIDE + fixed {
+        BAR_WIDE
+    } else {
+        BAR_NARROW
+    }
+}
+
 fn usage_panel(view: &View, buf: &mut Buffer, area: Rect) {
     let t = &view.theme;
     let w = area.width.saturating_sub(4) as usize;
@@ -1331,7 +1385,6 @@ fn usage_panel(view: &View, buf: &mut Buffer, area: Rect) {
     // Most-used windows first, so a nearly spent one is never cut off.
     let mut q = q;
     q.sort_by(|a, b| b.pct_used.total_cmp(&a.pct_used));
-    let n = 6;
     let with_reset = w >= 44;
     // `  ↻ Sat 02:00`, or `  out Fri 12:18` for a window that runs out
     // first. quota-axi reports whole percents, so with little of the window
@@ -1359,25 +1412,41 @@ fn usage_panel(view: &View, buf: &mut Buffer, area: Rect) {
     let ahead = |w: &crate::model::QuotaWindow| w.short;
     // A column for the mark of a window that will run out, when one does.
     let mark_w = usize::from(q.iter().take(rows).any(|w| ahead(w)));
-    let label_w = w
-        .saturating_sub(n + 6 + mark_w + if with_reset { reset_w } else { 0 })
-        .clamp(6, 24);
     let shown = if q.len() > rows {
         rows.saturating_sub(1)
     } else {
         q.len()
     };
-    for win in q.iter().take(shown) {
-        let label = if one_provider {
+    let label = |win: &crate::model::QuotaWindow| {
+        if one_provider {
             win.label.clone()
         } else {
             format!("{} {}", win.provider, win.label)
-        };
+        }
+    };
+    // The space, the percentage, the mark and the reset or run-out time.
+    let fixed = 6 + mark_w + if with_reset { reset_w } else { 0 };
+    let longest = q
+        .iter()
+        .take(shown)
+        .map(|win| label(win).width())
+        .max()
+        .unwrap_or(0);
+    let n = usage_bar_cells(w, fixed, longest);
+    let label_w = w.saturating_sub(n + fixed).clamp(6, LABEL_MAX);
+    let target = view.app.settings.usage_target;
+    for win in q.iter().take(shown) {
         let mut l = vec![
-            span(rpad(&label, label_w), t.plain()),
+            span(rpad(&label(win), label_w), t.plain()),
             span(" ", Style::new()),
         ];
-        l.extend(bar(t, win.pct_used, n, t.used(win.pct_used)));
+        l.extend(target_bar(
+            t,
+            win.pct_used,
+            n,
+            t.used(win.pct_used),
+            win.elapsed_pct.filter(|_| target),
+        ));
         // Spent faster than its clock runs: it will run out before reset.
         // The mark follows the number, as the host panel's warnings do.
         if ahead(win) {
@@ -1959,4 +2028,85 @@ pub fn asking(snap: &Snapshot, th: &Thresholds) -> usize {
         .iter()
         .filter(|r| r.state == WorkerState::Captain)
         .count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bar's text, and the cell its tick is drawn in.
+    fn drawn(theme: &Theme, pct: f64, n: usize, target: Option<f64>) -> (String, Option<usize>) {
+        let spans = target_bar(theme, pct, n, theme.used(pct), target);
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(
+            text.chars().count(),
+            n,
+            "a tick takes a cell, not a new one"
+        );
+        if let Some(tick) = spans.iter().find(|s| s.content == theme.target_glyph()) {
+            assert_eq!(tick.style, theme.target(), "the tick has its own colour");
+        }
+        let tick = text
+            .chars()
+            .position(|c| c.to_string() == theme.target_glyph());
+        (text, tick)
+    }
+
+    #[test]
+    fn the_target_tick_falls_in_the_cell_of_its_percent() {
+        let t = Theme::new(true, false);
+        // 92% through the week: the last of 12 cells, past 35% used.
+        assert_eq!(
+            drawn(&t, 35.0, 12, Some(92.0)),
+            (
+                "\u{2501}".repeat(4) + &"\u{2500}".repeat(7) + "\u{2502}",
+                Some(11)
+            )
+        );
+        // Inside the filled part: 86% used, 79% through.
+        assert_eq!(
+            drawn(&t, 86.0, 6, Some(79.0)),
+            (
+                "\u{2501}\u{2501}\u{2501}\u{2501}\u{2502}\u{2500}".into(),
+                Some(4)
+            )
+        );
+        // The ends: 0% is the first cell, 100% the last.
+        assert_eq!(drawn(&t, 50.0, 6, Some(0.0)).1, Some(0));
+        assert_eq!(drawn(&t, 50.0, 6, Some(100.0)).1, Some(5));
+        assert_eq!(
+            drawn(&t, 100.0, 6, Some(100.0)).0,
+            "\u{2501}".repeat(5) + "\u{2502}"
+        );
+        // A cell holds its percent up to the next one's.
+        assert_eq!(bar_cell(49.9, 6), 2);
+        assert_eq!(bar_cell(50.0, 6), 3);
+        // No target, no tick: the bar as before.
+        assert_eq!(
+            drawn(&t, 50.0, 6, None),
+            (
+                "\u{2501}\u{2501}\u{2501}\u{2500}\u{2500}\u{2500}".into(),
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn the_target_tick_in_ascii() {
+        let t = Theme::new(false, true);
+        assert_eq!(drawn(&t, 35.0, 6, Some(92.0)).0, "##---|");
+        assert_eq!(drawn(&t, 86.0, 6, Some(79.0)).0, "####|-");
+    }
+
+    #[test]
+    fn usage_bars_widen_only_beside_whole_labels() {
+        // 6 for the space and percentage, 13 for the reset.
+        let fixed = 6 + 13;
+        assert_eq!(usage_bar_cells(29, 6, 17), BAR_NARROW, "a narrow panel");
+        assert_eq!(usage_bar_cells(46, fixed, 28), BAR_NARROW, "a long label");
+        assert_eq!(usage_bar_cells(17 + 12 + fixed, fixed, 17), BAR_WIDE);
+        assert_eq!(usage_bar_cells(17 + 11 + fixed, fixed, 17), BAR_NARROW);
+        // A label longer than labels are given only needs that much.
+        assert_eq!(usage_bar_cells(LABEL_MAX + 12 + fixed, fixed, 40), BAR_WIDE);
+    }
 }
