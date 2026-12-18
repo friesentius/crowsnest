@@ -761,8 +761,8 @@ pub struct QuotaWindow {
     /// `short`.
     pub runs_out_at: Option<i64>,
     /// How much of the window's time had passed when quota-axi read it, 0 to
-    /// 100: the percent used at an even pace, drawn as the bar's target.
-    /// None when quota-axi gives neither it nor the window's length.
+    /// 100 (its `pace.elapsedPercent`): the percent used at an even pace,
+    /// drawn as the bar's target. None when quota-axi does not give it.
     pub elapsed_pct: Option<f64>,
 }
 

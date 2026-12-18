@@ -369,7 +369,7 @@ fn usage_items(file: &Settings, quota: &[QuotaWindow]) -> Vec<Item> {
         value: if file.usage_target { "on" } else { "off" }.into(),
         on: file.usage_target,
         locked: None,
-        about: "A tick on each usage bar where use would be at an even pace: how much of the window's time has passed (92% through the week, a tick at 92%). Fill past it is ahead of pace. A window quota-axi gives no time for has none."
+        about: "A tick on each usage bar where use would be at an even pace: how much of the window's time has passed (92% through the week, a tick at 92%). Fill past it is ahead of pace. A window quota-axi reports no elapsed share for has none."
             .into(),
     }];
     let mut providers: Vec<&str> = Vec::new();

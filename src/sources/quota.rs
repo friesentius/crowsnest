@@ -10,8 +10,6 @@ use serde::Deserialize;
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct Report {
-    /// When quota-axi read the windows.
-    generated_at: Option<String>,
     providers: Vec<Provider>,
 }
 
@@ -29,8 +27,6 @@ struct Window {
     label: String,
     percent_remaining: Option<f64>,
     resets_at: Option<String>,
-    /// How long the window is, from its start to its reset.
-    window_seconds: Option<f64>,
     pace: Option<Pace>,
 }
 
@@ -53,26 +49,8 @@ fn used_from_remaining(remaining: f64) -> f64 {
     (100.0 - remaining).clamp(0.0, 100.0)
 }
 
-/// How much of a window's time has passed, in percent: quota-axi's own
-/// figure, else worked out from the window's length and its reset as of when
-/// quota-axi read it (`now`). None when neither is known.
-fn elapsed(
-    reported: Option<f64>,
-    window_seconds: Option<f64>,
-    resets_at: Option<i64>,
-    now: Option<i64>,
-) -> Option<f64> {
-    let pct = reported.filter(|p| p.is_finite()).or_else(|| {
-        let len = window_seconds.filter(|s| s.is_finite() && *s > 0.0)?;
-        let left = (resets_at? - now?) as f64;
-        Some(100.0 * (1.0 - left / len))
-    })?;
-    Some(pct.clamp(0.0, 100.0))
-}
-
 pub fn parse(json: &str) -> Result<Vec<QuotaWindow>, String> {
     let r: Report = serde_json::from_str(json).map_err(|e| format!("invalid quota JSON: {e}"))?;
-    let now = r.generated_at.as_deref().and_then(timefmt::parse_iso);
     Ok(r.providers
         .into_iter()
         .flat_map(|p| {
@@ -87,7 +65,10 @@ pub fn parse(json: &str) -> Result<Vec<QuotaWindow>, String> {
                 let pct_used = used_from_remaining(w.percent_remaining?);
                 let resets_at = w.resets_at.as_deref().and_then(timefmt::parse_iso);
                 let pace = w.pace.unwrap_or_default();
-                let elapsed_pct = elapsed(pace.elapsed_percent, w.window_seconds, resets_at, now);
+                let elapsed_pct = pace
+                    .elapsed_percent
+                    .filter(|p| p.is_finite())
+                    .map(|p| p.clamp(0.0, 100.0));
                 let status = pace.status.filter(|s| s != "unknown");
                 // Spent faster than its clock, and far enough in for that to
                 // be settled: quota-axi's own projection says when it runs
@@ -182,16 +163,14 @@ mod tests {
     }
 
     #[test]
-    fn elapsed_is_quota_axis_figure_else_worked_out_from_the_reset() {
+    fn elapsed_is_quota_axis_figure_only() {
         let w = parse(include_str!("../../tests/fixtures/quota.json")).unwrap();
         let elapsed: Vec<Option<f64>> = w.iter().map(|w| w.elapsed_pct).collect();
         assert_eq!(
             elapsed,
             [Some(86.9562), Some(78.9769), Some(78.977), None, None, None],
-            "copilot gives neither the figure nor the window's length"
+            "copilot gives no elapsed share"
         );
-        // No figure: the window's length and its reset, as of when
-        // quota-axi read it. A 5-hour window resetting in an hour is 80% in.
         let one = |extra: &str| {
             parse(&format!(
                 r#"{{"generatedAt": "2026-11-19T14:00:00Z", "providers": [{{"provider": "x",
@@ -200,36 +179,16 @@ mod tests {
             .unwrap()[0]
                 .elapsed_pct
         };
-        let reset = r#", "resetsAt": "2026-11-19T15:00:00Z""#;
-        assert_eq!(
-            one(&format!("{reset}, \"windowSeconds\": 18000")),
-            Some(80.0)
-        );
+        assert_eq!(one(r#", "pace": {"elapsedPercent": 12.5}"#), Some(12.5));
         // Out of range either way is clamped.
-        assert_eq!(one(&format!("{reset}, \"windowSeconds\": 1800")), Some(0.0));
-        assert_eq!(
-            one(r#", "resetsAt": "2026-11-19T13:00:00Z", "windowSeconds": 18000"#),
-            Some(100.0)
-        );
         assert_eq!(one(r#", "pace": {"elapsedPercent": 104.2}"#), Some(100.0));
         assert_eq!(one(r#", "pace": {"elapsedPercent": -1}"#), Some(0.0));
-        // quota-axi's own figure wins over the arithmetic.
+        // Without quota-axi's figure there is no target, even when the
+        // window's length and reset are known.
         assert_eq!(
-            one(&format!(
-                "{reset}, \"windowSeconds\": 18000, \"pace\": {{\"elapsedPercent\": 12.5}}"
-            )),
-            Some(12.5)
+            one(r#", "resetsAt": "2026-11-19T15:00:00Z", "windowSeconds": 18000"#),
+            None
         );
-        // Without the length, the reset or the read time there is no target.
-        assert_eq!(one(reset), None);
-        assert_eq!(one(r#", "windowSeconds": 18000"#), None);
-        assert_eq!(one(&format!("{reset}, \"windowSeconds\": 0")), None);
-        let undated = parse(&format!(
-            r#"{{"providers": [{{"provider": "x", "windows": [{{"id": "d", "label": "day",
-                "percentRemaining": 50{reset}, "windowSeconds": 18000}}]}}]}}"#
-        ))
-        .unwrap();
-        assert_eq!(undated[0].elapsed_pct, None);
     }
 
     #[test]
