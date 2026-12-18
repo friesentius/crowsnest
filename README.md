@@ -445,6 +445,8 @@ cargo clippy --all-targets -- -D warnings
 cargo insta review          # after an intentional UI change
 ```
 
+To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 The code is split so the data layer can be reused without the UI:
 
 - `sources/` turns each command's output into the types in `model.rs`, and knows nothing about the screen.
@@ -464,7 +466,7 @@ Only plain `X.Y.Z` versions are released; a pre-release version such as `0.2.0-r
 1. On `dev`, bump `version` in `Cargo.toml` (and `Cargo.lock`).
 2. Open a `dev` to `main` pull request titled "Release X.Y.Z". Its body becomes the release notes, so write them there.
 3. Squash-merge it. The Release workflow runs the CI checks, builds the three archives and their checksums, attests their provenance, tags the commit, publishes the release and checks that every asset is attached.
-4. Merge `main` back into `dev`, so the squash commit is in `dev`'s history.
+4. Open a `main` to `dev` pull request and merge it (not squash), so the squash commit is in `dev`'s history; `dev` is protected, so this back-merge also goes through a pull request.
 
 Running the Release workflow by hand is a dry run that builds everything but tags and publishes nothing.
 If a run fails after tagging, delete the orphan tag and re-run it.
