@@ -463,7 +463,7 @@ The fixtures in `tests/fixtures` are real outputs with names, paths and accounts
 Pushing to `main` releases the version in `Cargo.toml` unless a release with exactly that version already exists (tags have no `v` prefix).
 Only plain `X.Y.Z` versions are released; a pre-release version such as `0.2.0-rc.1` fails the workflow.
 
-1. On `dev`, bump `version` in `Cargo.toml` (and `Cargo.lock`).
+1. Bump `version` in `Cargo.toml` (and `Cargo.lock`) through a pull request to `dev`, since `dev` is protected.
 2. Open a `dev` to `main` pull request titled "Release X.Y.Z". Its body becomes the release notes, so write them there.
 3. Squash-merge it. The Release workflow runs the CI checks, builds the three archives and their checksums, attests their provenance, tags the commit, publishes the release and checks that every asset is attached.
 4. Open a `main` to `dev` pull request and merge it (not squash), so the squash commit is in `dev`'s history; `dev` is protected, so this back-merge also goes through a pull request.
