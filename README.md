@@ -48,7 +48,7 @@ It is written in Rust with [ratatui](https://ratatui.rs), and it is a single bin
 │                               ││ disk / 61%  /home 78%          ││ claude Fable week ━───│─  11% │
 │                               ││ psi  mem 0.4%  cpu 6.1%        ││ +2 more windows               │
 ╰───────────────────────────────╯╰────────────────────────────────╯╰───────────────────────────────╯
- ↑↓  select  ⏎  detail  tab  runners  f  fleet  ?  help  q  quit              nm 9s gh 25s quota 2m 
+ ↑↓  select  ⏎  detail  tab  runners  s  fleet  ?  help  q  quit              nm 9s gh 25s quota 2m 
 ```
 
 Workers that need you sort to the top and stand out.
@@ -101,7 +101,7 @@ The Fleet screen takes the workers' place (and the held calls' box, whose items 
 │                               ││ disk / 61%  /home 78%          ││ claude Fable week ━───│─  11% │
 │                               ││ psi  mem 0.4%  cpu 6.1%        ││ +2 more windows               │
 ╰───────────────────────────────╯╰────────────────────────────────╯╰───────────────────────────────╯
- ↑↓  project  tab  backlog  f  workers  o  options  ?  help  q  quit          nm 9s gh 25s quota 2m 
+ ↑↓  project  tab  backlog  s  workers  o  options  ?  help  q  quit          nm 9s gh 25s quota 2m 
 ```
 
 The table on top counts, for each project, its live workers, its queued items, its held ones and the done ones firstmate keeps; the first row is every project.
