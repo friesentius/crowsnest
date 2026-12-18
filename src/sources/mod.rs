@@ -11,6 +11,7 @@ pub mod host;
 pub mod nm;
 pub mod quota;
 pub mod runners;
+pub mod subagents;
 
 use crate::exec::ReadCommand;
 use crate::model::{
