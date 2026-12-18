@@ -43,16 +43,17 @@ It is written in Rust with [ratatui](https://ratatui.rs), and it is a single bin
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ ²RUNNERS ✓ moving ──────── q1 ╮╭ ³HOST ─────────────────────────╮╭ ⁴USAGE ───────────────────────╮
 │ ◐ pantry   ✓ moving 8m/40m ↺2 ││ load 3.42 2.95 2.71  16 cpu    ││ copilot premium … ━━━━━━ 100% │
-│   └ Lint wait 6m → 14:58      ││ mem  ━━━━━━──  72% 9.0G avail  ││ claude session    ━━────  41% │
-│ ○ bookshop idle               ││ swap ━━──────  25% 6.0G free   ││ claude week       ━━────  35% │
-│                               ││ disk / 61%  /home 78%          ││ claude Fable week ━─────  11% │
+│   └ Lint wait 6m → 14:58      ││ mem  ━━━━━━──  72% 9.0G avail  ││ claude session    ━━───│  41% │
+│ ○ bookshop idle               ││ swap ━━──────  25% 6.0G free   ││ claude week       ━━──│─  35% │
+│                               ││ disk / 61%  /home 78%          ││ claude Fable week ━───│─  11% │
 │                               ││ psi  mem 0.4%  cpu 6.1%        ││ +2 more windows               │
 ╰───────────────────────────────╯╰────────────────────────────────╯╰───────────────────────────────╯
- ↑↓  select  ⏎  detail  tab  runners  f  fleet  ?  help  q  quit              nm 9s gh 25s quota 2m 
+ ↑↓  select  ⏎  detail  tab  runners  s  fleet  ?  help  q  quit              nm 9s gh 25s quota 2m 
 ```
 
 Workers that need you sort to the top and stand out.
 The USAGE panel shows how much of each window is used (quota-axi reports what is left, crowsnest flips it), most-used first, with the reset time beside it.
+A `│` tick on each bar (`|` with `--ascii`), in a colour of its own, marks the target: the use an even pace would have reached by now, which is how much of the window's time has passed (92% of the way through the week, a tick at 92%). Fill past the tick is ahead of pace, fill short of it is behind. The bar's own colour still follows how much is used, and a window quota-axi reports no elapsed share for (its `pace.elapsedPercent`; Copilot's monthly ones, when it does not know their cycle) has no tick. The bars are 6 cells, or 12 where the panel has room for them beside the whole labels and reset times. Turn the tick off under usage in the options menu.
 A window being spent faster than its clock runs (quota-axi's pace `ahead`) will run out before it resets: its percentage turns yellow and gets a `▲`, and where there is room the reset time is replaced by when quota-axi projects it runs out (`86%▲  out Fri 12:18`). Percentages are reported whole, so while less than 20% of a window is used the projection is too coarse for minutes and is shown to the hour (`4%▲  out ~Fri 12:00`). A window early in its time, whose projection quota-axi calls `early`, is not flagged. Windows on or under pace look as usual.
 A Claude worker that has started subagents (agents it runs inside its own session, such as Claude's Agent tool) leads its second line with `↳2/3`: how many of its subagents, at every depth, are running, of all it has started.
 Each running subagent gets an indented row under its worker, with what it does, its type, model, how long ago it started, and the tokens of its last call (`237k`); one a subagent started is indented further.
@@ -95,12 +96,12 @@ The Fleet screen takes the workers' place (and the held calls' box, whose items 
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ ²RUNNERS ✓ moving ──────── q1 ╮╭ ³HOST ─────────────────────────╮╭ ⁴USAGE ───────────────────────╮
 │ ◐ pantry   ✓ moving 8m/40m ↺2 ││ load 3.42 2.95 2.71  16 cpu    ││ copilot premium … ━━━━━━ 100% │
-│   └ Lint wait 6m → 14:58      ││ mem  ━━━━━━──  72% 9.0G avail  ││ claude session    ━━────  41% │
-│ ○ bookshop idle               ││ swap ━━──────  25% 6.0G free   ││ claude week       ━━────  35% │
-│                               ││ disk / 61%  /home 78%          ││ claude Fable week ━─────  11% │
+│   └ Lint wait 6m → 14:58      ││ mem  ━━━━━━──  72% 9.0G avail  ││ claude session    ━━───│  41% │
+│ ○ bookshop idle               ││ swap ━━──────  25% 6.0G free   ││ claude week       ━━──│─  35% │
+│                               ││ disk / 61%  /home 78%          ││ claude Fable week ━───│─  11% │
 │                               ││ psi  mem 0.4%  cpu 6.1%        ││ +2 more windows               │
 ╰───────────────────────────────╯╰────────────────────────────────╯╰───────────────────────────────╯
- ↑↓  project  tab  backlog  f  workers  o  options  ?  help  q  quit          nm 9s gh 25s quota 2m 
+ ↑↓  project  tab  backlog  s  workers  o  options  ?  help  q  quit          nm 9s gh 25s quota 2m 
 ```
 
 The table on top counts, for each project, its live workers, its queued items, its held ones and the done ones firstmate keeps; the first row is every project.
@@ -108,7 +109,7 @@ Below it is the backlog: what waits on you (scout reports waiting to be read fir
 Items in flight are the workers on the Workers screen, so they are counted, not listed.
 Tab moves the keys between the table and the backlog; moving in the table picks the project the backlog shows.
 Enter on a backlog item opens its notes, PR, report, links, blockers and hold under it; Esc closes it.
-Press `o` for the options menu, where you can also hide single usage providers or windows and change the thresholds and refresh intervals (see [Settings](#settings)).
+Press `o` for the options menu, where you can also hide single usage providers or windows, turn the usage target tick off, and change the thresholds and refresh intervals (see [Settings](#settings)).
 
 ## Install
 
@@ -223,6 +224,7 @@ hidden = ["runners"]                     # roster, runners, host, usage, held
 
 [usage]
 hidden = ["copilot/premium_interactions"] # a provider, or provider/window-id
+target = true                             # the even-pace tick on each bar
 
 [thresholds]
 stale_minutes = 30
@@ -253,6 +255,7 @@ units = { "~/ci/actions-runner-app" = "actions-runner-app.service" }  # runner f
 | --- | --- | --- |
 | `panels.hidden` | `[]` | Panels to hide: `roster`, `runners`, `host`, `usage`, `held`. The others take their room; with the roster hidden, the panels fill the screen. The roster is the place of the Workers or Fleet screen, so hiding it hides both. |
 | `usage.hidden` | `[]` | Usage entries to hide: a whole provider (`copilot`), or one window as `provider/window-id` (`copilot/premium_interactions`), using quota-axi's provider names and window ids. The USAGE title counts what is hidden. |
+| `usage.target` | `true` | Draw the target tick on each usage bar: where its use would be at an even pace, which is how much of the window's time quota-axi reports has passed. |
 | `thresholds.stale_minutes` | 30 | As `--stale-minutes`, 1 to 1440. |
 | `thresholds.parked_minutes` | 10 | As `--parked-minutes`, 1 to 1440. |
 | `thresholds.wait_grace_minutes` | 5 | As `--wait-grace-minutes`, 0 to 1440. |

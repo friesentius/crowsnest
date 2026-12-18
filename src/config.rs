@@ -280,6 +280,8 @@ pub struct Settings {
     /// Usage entries to hide: a provider (`copilot`), or one window of it by
     /// quota-axi's window id (`copilot/premium_interactions`).
     pub hidden_usage: BTreeSet<String>,
+    /// Draw each usage bar's target: where its use would be at an even pace.
+    pub usage_target: bool,
     pub stale_minutes: u64,
     pub parked_minutes: u64,
     pub wait_grace_minutes: u64,
@@ -304,6 +306,7 @@ impl Default for Settings {
         Settings {
             hidden_panels: BTreeSet::new(),
             hidden_usage: BTreeSet::new(),
+            usage_target: true,
             stale_minutes: 30,
             parked_minutes: (Thresholds::DEFAULT_PARKED_SECS / 60) as u64,
             wait_grace_minutes: (Thresholds::DEFAULT_WAIT_GRACE_SECS / 60) as u64,
@@ -535,10 +538,8 @@ pub fn parse(text: &str) -> Loaded {
             }
             "usage" => {
                 for (key, item) in table.iter() {
-                    if key != "hidden" {
-                        problems.push(unknown(name, key));
-                    } else {
-                        names(item, "usage.hidden", problems, |e, problems| {
+                    match key {
+                        "hidden" => names(item, "usage.hidden", problems, |e, problems| {
                             if valid_usage_entry(&e) {
                                 s.hidden_usage.insert(e);
                             } else {
@@ -546,7 +547,12 @@ pub fn parse(text: &str) -> Loaded {
                                     "usage.hidden: \"{e}\" is not a provider or provider/window"
                                 ));
                             }
-                        });
+                        }),
+                        "target" => match item.as_bool() {
+                            Some(b) => s.usage_target = b,
+                            None => problems.push("usage.target must be true or false".into()),
+                        },
+                        _ => problems.push(unknown(name, key)),
                     }
                 }
             }
@@ -757,6 +763,9 @@ pub fn render(
             names(&mut after.hidden_usage.iter().map(String::as_str)),
         );
     }
+    if all || before.usage_target != after.usage_target {
+        set(&mut doc, "usage", "target", Value::from(after.usage_target));
+    }
     for setting in Setting::ALL {
         if !all && setting.get(before) == setting.get(after) {
             continue;
@@ -954,6 +963,7 @@ mod tests {
         s.wait_grace_minutes = 0;
         s.fleet_seconds = 120;
         s.ascii = true;
+        s.usage_target = false;
         save(&path, &Settings::default(), &s).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("hidden = [\"runners\", \"held\"]"), "{text}");
@@ -1097,6 +1107,22 @@ accent = \"cyan\"
         let bad = parse("[usage]\nhidden = [\"copilot/\", \"\", \"claude/five_hour\"]\n");
         assert_eq!(bad.problems.len(), 2);
         assert!(bad.settings.usage_hidden("claude", "five_hour"));
+    }
+
+    #[test]
+    fn the_usage_target_is_on_unless_the_file_turns_it_off() {
+        assert!(Settings::default().usage_target);
+        let off = parse("[usage]\ntarget = false\n");
+        assert_eq!(off.problems, Vec::<String>::new());
+        assert!(!off.settings.usage_target);
+        let bad = parse("[usage]\ntarget = \"no\"\n");
+        assert_eq!(bad.problems, ["usage.target must be true or false"]);
+        assert!(bad.settings.usage_target, "a bad value keeps the default");
+        let d = Settings::default();
+        assert!(render(None, &d, &d).unwrap().contains("target = true\n"));
+        let text = render(Some("[usage]\nhidden = [] # mine\n"), &d, &off.settings).unwrap();
+        assert_eq!(text, "[usage]\nhidden = [] # mine\ntarget = false\n");
+        assert_eq!(parse(&text).settings, off.settings);
     }
 
     #[test]
