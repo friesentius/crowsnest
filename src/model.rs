@@ -218,6 +218,30 @@ pub struct RemoteFleet {
     pub read: Freshness,
 }
 
+impl RemoteFleet {
+    /// Whether its rows no longer describe the present: its last read
+    /// failed, or its last good one is overdue.
+    pub fn out_of_date(&self, now: i64, th: &Thresholds) -> Option<OutOfDate> {
+        let read_at = self.read.ok_at;
+        let overdue = read_at.is_none_or(|at| now - at > th.remote_overdue_secs);
+        (self.read.error.is_some() || overdue).then_some(OutOfDate { read_at })
+    }
+}
+
+/// A remote second mate's worker as last read, when that is not recent
+/// enough to say what it does now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutOfDate {
+    /// Unix time of the last good read of its home; `None` before any.
+    pub read_at: Option<i64>,
+}
+
+impl OutOfDate {
+    pub fn age(&self, now: i64) -> Option<i64> {
+        self.read_at.map(|at| (now - at).max(0))
+    }
+}
+
 /// The last good health reading of one remote machine.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct RemoteHost {
@@ -1023,12 +1047,16 @@ pub struct Thresholds {
     /// An unfinished subagent whose transcript was written this recently
     /// is running.
     pub subagent_running_secs: i64,
+    /// A remote second mate's workers last read this long ago are out of
+    /// date: about three reads. Follows the remote interval.
+    pub remote_overdue_secs: i64,
 }
 
 impl Thresholds {
     pub const DEFAULT_PARKED_SECS: i64 = 10 * 60;
     pub const DEFAULT_WAIT_GRACE_SECS: i64 = 5 * 60;
     pub const DEFAULT_SUBAGENT_RUNNING_SECS: i64 = 2 * 60;
+    pub const DEFAULT_REMOTE_OVERDUE_SECS: i64 = 3 * 60;
 
     pub fn new(stale_secs: i64) -> Self {
         Thresholds {
@@ -1036,6 +1064,7 @@ impl Thresholds {
             parked_secs: Self::DEFAULT_PARKED_SECS,
             wait_grace_secs: Self::DEFAULT_WAIT_GRACE_SECS,
             subagent_running_secs: Self::DEFAULT_SUBAGENT_RUNNING_SECS,
+            remote_overdue_secs: Self::DEFAULT_REMOTE_OVERDUE_SECS,
         }
     }
 }
@@ -1059,19 +1088,21 @@ pub struct Stale {
 
 /// Decide a row's state from firstmate's state, its pipeline, and time.
 pub fn derive_state(w: &Worker, pipe: Option<&Pipeline>, now: i64, th: &Thresholds) -> WorkerState {
-    classify(w, pipe, now, th).0
+    classify(w, pipe, None, now, th).0
 }
 
 /// A row's state, and why it needs attention when that state is `Stale`.
+/// `out_of_date` is set for a remote worker whose home was not read lately.
 pub fn classify(
     w: &Worker,
     pipe: Option<&Pipeline>,
+    out_of_date: Option<OutOfDate>,
     now: i64,
     th: &Thresholds,
 ) -> (WorkerState, Option<Stale>) {
     // A parked gate stays a quiet GATE row until it has waited too long, or
     // its worker's declared wait has passed.
-    let gate = || match stale_for(w, pipe, now, th, false) {
+    let gate = || match stale_for(w, pipe, out_of_date, now, th, false) {
         Some(s) => (WorkerState::Stale, Some(s)),
         None => (WorkerState::Gate, None),
     };
@@ -1100,7 +1131,7 @@ pub fn classify(
     if !active {
         return (WorkerState::Unknown, None);
     }
-    if let Some(s) = stale_for(w, pipe, now, th, true) {
+    if let Some(s) = stale_for(w, pipe, out_of_date, now, th, true) {
         return (WorkerState::Stale, Some(s));
     }
     if w.fm_state == "paused" {
@@ -1121,9 +1152,15 @@ pub fn classify(
 /// stuck when its declared wait passed more than the grace period ago, or,
 /// with `quiet` and no declared wait, when its last status line is older than
 /// the stale threshold.
+///
+/// A remote worker last read as busy or running is taken as alive at that
+/// read: once the reading is `out_of_date`, it stays alive until the read too
+/// is older than the stale threshold. Any other out-of-date worker is judged
+/// by its last status line, or, with none, by how long ago its home was read.
 pub fn stale_for(
     w: &Worker,
     pipe: Option<&Pipeline>,
+    out_of_date: Option<OutOfDate>,
     now: i64,
     th: &Thresholds,
     quiet: bool,
@@ -1144,12 +1181,11 @@ pub fn stale_for(
             ),
         });
     }
-    if w.source == "pane" && w.detail.contains("busy") {
-        return None;
-    }
-    if pipe.is_some_and(Pipeline::is_live)
-        || (w.is_remote_child() && w.source == "run-step" && w.fm_state == "working")
-    {
+    let read_age = out_of_date.and_then(|o| o.age(now));
+    let seen_running = (w.source == "pane" && w.detail.contains("busy"))
+        || (w.is_remote_child() && w.source == "run-step" && w.fm_state == "working");
+    let read_counts = out_of_date.is_none() || read_age.is_some_and(|age| age <= th.stale_secs);
+    if pipe.is_some_and(Pipeline::is_live) || (seen_running && read_counts) {
         return None;
     }
     if let Some(until) = w.wait_until {
@@ -1164,10 +1200,16 @@ pub fn stale_for(
     if !quiet {
         return None;
     }
-    let age = w.last_event.as_ref().and_then(|e| e.age(now))?;
+    let (age, what) = match w.last_event.as_ref().and_then(|e| e.age(now)) {
+        Some(age) => {
+            let seen = read_age.filter(|_| seen_running).unwrap_or(age);
+            (age.min(seen), "no status line or pipeline activity")
+        }
+        None => (read_age?, "nothing heard"),
+    };
     (age > th.stale_secs).then(|| Stale {
         kind: StaleKind::Quiet,
-        reason: format!("no status line or pipeline activity for {}", dur(age)),
+        reason: format!("{what} for {}", dur(age)),
     })
 }
 
@@ -1230,6 +1272,72 @@ mod tests {
         w.source = "run-step".into();
         w.host = None;
         assert_eq!(derive_state(&w, None, 0, &th()), WorkerState::Stale);
+    }
+
+    #[test]
+    fn a_remote_worker_last_read_as_running_is_stale_only_once_that_read_is_old() {
+        let now = 100_000;
+        let read = |w: &Worker, ago: i64| {
+            let read_at = Some(now - ago);
+            classify(w, None, Some(OutOfDate { read_at }), now, &th())
+        };
+        let state = |w: &Worker, ago: i64| read(w, ago).0;
+        let mut run = worker("working");
+        run.parent = Some("office".into());
+        run.host = Some("build-server".into());
+        run.source = "run-step".into();
+        let mut busy = run.clone();
+        busy.source = "pane".into();
+        busy.detail = "harness busy (claude-hook)".into();
+        for mut w in [run, busy] {
+            // A recent status line still speaks for it.
+            assert_eq!(state(&w, 4 * 3600), WorkerState::Working);
+            w.last_event.as_mut().unwrap().age_secs = Some(5 * 3600);
+            assert_eq!(derive_state(&w, None, now, &th()), WorkerState::Working);
+            assert_eq!(state(&w, 60), WorkerState::Working);
+            assert_eq!(state(&w, 1800), WorkerState::Working);
+            assert_eq!(state(&w, 1801), WorkerState::Stale);
+            let (_, stale) = read(&w, 4 * 3600);
+            assert_eq!(
+                stale.unwrap().reason,
+                "no status line or pipeline activity for 4h"
+            );
+            // Nor does one failed read end a wait the running work outlived.
+            w.wait_until = Some(now - 2 * 3600);
+            assert_eq!(state(&w, 60), WorkerState::Working);
+            assert_eq!(state(&w, 1801), WorkerState::Stale);
+            w.wait_until = None;
+            // With no status line, the last read is the last sign of life.
+            w.last_event = None;
+            assert_eq!(state(&w, 60), WorkerState::Working);
+            assert_eq!(state(&w, 4 * 3600), WorkerState::Stale);
+        }
+        // One not seen running has only its status line to speak for it.
+        let mut quiet = worker("working");
+        quiet.parent = Some("office".into());
+        quiet.host = Some("build-server".into());
+        quiet.last_event.as_mut().unwrap().age_secs = Some(41 * 60);
+        assert_eq!(state(&quiet, 60), WorkerState::Stale);
+    }
+
+    #[test]
+    fn a_remote_fleet_is_out_of_date_when_its_read_failed_or_is_overdue() {
+        let now = 100_000;
+        let mut r = RemoteFleet {
+            read: Freshness {
+                ok_at: Some(now - 180),
+                error: None,
+            },
+            ..Default::default()
+        };
+        assert_eq!(r.out_of_date(now, &th()), None);
+        let out = r.out_of_date(now + 1, &th()).unwrap();
+        assert_eq!(out.age(now + 1), Some(181));
+        r.read.ok_at = Some(now);
+        r.read.error = Some("fleet: exit 255".into());
+        assert_eq!(r.out_of_date(now, &th()).unwrap().age(now), Some(0));
+        r.read.ok_at = None;
+        assert_eq!(r.out_of_date(now, &th()).unwrap().age(now), None);
     }
 
     #[test]
@@ -1332,10 +1440,10 @@ mod tests {
         let w = worker("working");
         let t = Thresholds::new(1800);
         // Under the threshold it stays a quiet GATE row.
-        let (state, why) = classify(&w, Some(&parked(120)), 1000, &t);
+        let (state, why) = classify(&w, Some(&parked(120)), None, 1000, &t);
         assert_eq!((state, why), (WorkerState::Gate, None));
         // Parked time keeps counting after the read: 120s + 500s is past 10m.
-        let (state, why) = classify(&w, Some(&parked(120)), 1500, &t);
+        let (state, why) = classify(&w, Some(&parked(120)), None, 1500, &t);
         assert_eq!(state, WorkerState::Stale);
         let why = why.unwrap();
         assert_eq!(why.kind, StaleKind::Parked);
@@ -1451,13 +1559,13 @@ mod tests {
             derive_state(&w, Some(&parked(30)), 1200, &t),
             WorkerState::Gate
         );
-        let (state, why) = classify(&w, Some(&parked(30)), 1000 + 301, &t);
+        let (state, why) = classify(&w, Some(&parked(30)), None, 1000 + 301, &t);
         assert_eq!(state, WorkerState::Stale);
         assert_eq!(why.unwrap().kind, StaleKind::WaitPassed);
         // Without a gate the same wait flags a paused worker.
         let mut p = worker("paused");
         p.wait_until = Some(1000);
-        let (state, why) = classify(&p, None, 1000 + 301, &t);
+        let (state, why) = classify(&p, None, None, 1000 + 301, &t);
         assert_eq!(state, WorkerState::Stale);
         assert_eq!(why.unwrap().reason, "declared wait ended 5m ago");
         let lenient = Thresholds {

@@ -403,7 +403,7 @@ There is nothing to configure in crowsnest: it finds remote second mates in the 
    ```
 
 3. **Accept its host key once**, by hand: `ssh build-server true`.
-   Crowsnest runs `ssh` in batch mode, so it never answers a host-key, password or passphrase prompt; a key with a passphrase needs to be in your `ssh-agent`.
+   Crowsnest gives `ssh` no terminal to ask on, so a host-key, password or passphrase question makes the read fail instead of prompting; a key with a passphrase needs to be in your `ssh-agent`.
 4. **Check the two reads crowsnest makes**, from the same account:
 
    ```sh
@@ -443,7 +443,7 @@ There is nothing to configure in crowsnest: it finds remote second mates in the 
 
 - **Its workers** are read from its own home with `bin/fm-on.sh <id> fm-fleet-snapshot.sh --json`, the watched home's documented route to a remote second mate, and shown right under its row as `<id>/<task>`, most urgent first among them, with the same state, PR and age columns as local rows. What its summary listed as active children is replaced by them.
   A remote worker's pipeline and subagents are on its own machine, so crowsnest does not read them: the PIPELINE strip is empty and STEP shows what that home's firstmate reads of it (`nm working`, `nm parked`, `nm done`). Its PR's checks are read here like any other's.
-  A remote worker that home reads as working from its run step is not marked stale however old its last status line is, as a local worker with a live run is not. A remote parked gate stays a GATE row: how long it has been parked is not read here, so it never turns STALE for waiting too long.
+  A remote worker that home reads as working from its run step or a busy pane is not marked stale however old its last status line is, as a local worker with a live run is not. Once its home cannot be read, that holds until the last good read is older than `--stale-minutes` (below). A remote parked gate stays a GATE row: how long it has been parked is not read here, so it never turns STALE for waiting too long.
 - **Its machine** gets its own host box, labelled with the SSH alias, from one `ssh -o BatchMode=yes <alias>` read of `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/{memory,cpu}`, `nproc` and `df -P -k` of `/` and the second mate's home and code root (a path with a space, quote or other shell character is left out of `df`, not the box). The local box is then titled with this machine's name. Second mates on one machine share its box, and the box's title says how old its reading is. The box reads Linux's `/proc`, so for a machine without it (macOS) only its disks show.
 - **Usage** stays this machine's: the USAGE panel is never read remotely.
 - **The Fleet screen** stays this home's: a remote second mate's backlog lives in its own home, and its workers are not counted as this home's live workers.
@@ -456,14 +456,16 @@ Each remote is read on its own thread with a timeout (`ssh` gives up connecting 
 `--remote-interval` (or `refresh.remote_seconds`, also under refresh in the options menu) sets how often they are read, 60 s by default and at least 15; `r` reads them at once.
 `--no-remote` turns remote reading off for a run: the second mate keeps its one row, as before.
 
-`ssh` runs with your own `~/.ssh/config` and keys, in batch mode (it never prompts), with agent, X11 and port forwarding off and no environment sent.
+`ssh` runs with your own `~/.ssh/config` and keys, with agent and port forwarding off and no environment sent.
+It never prompts: every read that may use `ssh` runs without crowsnest's terminal and with `SSH_ASKPASS_REQUIRE=never`, so a question fails the read and its error is shown. The machine's health read also passes `BatchMode=yes` and turns X11 forwarding off; the workers' read uses the `ssh` options of the home's `fm-on.sh`, which sets neither.
 
 ### Troubleshooting
 
 A remote that cannot be read keeps its last good rows and reading. The footer then says `remote !`, the reason is at the top of its host box, and the box's title keeps the age of the last good reading.
+Its workers' rows are dimmed and their second line starts with the age of what they show (`▲ read 4h ago`, or `▲ not read` before the first good read). The same happens when the last good read is more than three `--remote-interval`s old (at least a minute), for example while refresh is paused. Such a working row turns `! STALE` once its last status line is older than `--stale-minutes`; if its run step or pane last said it was running, the last good read must be that old too, so one failed read does not make it stale. The next good read clears all of it.
 
 - **`! host: exit 255: ssh: connect to host ... timed out`** (or `Connection refused`, `Could not resolve hostname`): the machine is off, asleep or unreachable from here, or the alias is wrong. Try `ssh -o BatchMode=yes <alias> true`. Crowsnest tries again on its next turn and clears the marker once a read succeeds.
-- **`Host key verification failed`** or **`Permission denied (publickey...)`**: batch mode cannot answer prompts. Run `ssh <alias> true` once by hand to accept the host key, and make sure the key needs no passphrase or is loaded in `ssh-agent`.
+- **`Host key verification failed`** or **`Permission denied (publickey...)`**: `ssh` had a question and no terminal to ask it on. Run `ssh <alias> true` once by hand to accept the host key, and make sure the key needs no passphrase or is loaded in `ssh-agent`.
 - **`! <id>: fleet: ...`** while the host box reads fine: `fm-on.sh` was refused or failed on the other machine. Run `bin/fm-on.sh <id> fm-fleet-snapshot.sh --json` from the watched home to see firstmate's own message; firstmate's `bin/fm-on.sh <id> fm-remote-doctor.sh` checks that machine's setup. Firstmate's guide covers [SSH exit 255 and unavailable homes](https://github.com/kunchenguid/firstmate/blob/main/docs/remote-secondmates.md#ssh-exit-255-and-unavailable-homes).
 - **No remote rows and no second host box**, with no `remote !`: crowsnest found no remote entry. Check that `data/secondmates.md` has `host:`, `root:` and `home:` for it, that the id and alias use only letters, digits, `.`, `_` and `-`, and that the paths are absolute. Also check that crowsnest was not started with `--no-remote`.
 - **A slow link**: every remote read runs in the background with its own timeout, so the local panels never wait for it. If the remote rows lag or time out, raise `--remote-interval` to read less often; a fleet read that takes longer than 45 s is reported as a failure.
