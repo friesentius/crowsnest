@@ -158,7 +158,12 @@ impl std::fmt::Display for ExecError {
             ExecError::Spawn(e) => write!(f, "could not start: {e}"),
             ExecError::TimedOut(d) => write!(f, "timed out after {}s", d.as_secs()),
             ExecError::Failed { code, stderr, .. } => {
-                let first = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+                // ssh frames some of its warnings in lines of `@`.
+                let first = stderr
+                    .lines()
+                    .map(|l| l.trim_matches(|c: char| c == '@' || c.is_whitespace()))
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("");
                 match code {
                     Some(c) => write!(f, "exit {c}: {first}"),
                     None => write!(f, "killed: {first}"),
@@ -176,6 +181,10 @@ pub struct Invocation {
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
     pub timeout: Duration,
+    /// Run in a session of its own, without crowsnest's terminal: for every
+    /// command that may start `ssh`, which asks its questions on `/dev/tty`
+    /// whatever its stdin is. With no terminal it fails at once instead.
+    pub no_terminal: bool,
 }
 
 impl ReadCommand {
@@ -186,10 +195,16 @@ impl ReadCommand {
             ("GH_NO_UPDATE_NOTIFIER".to_string(), "1".to_string()),
             ("NO_MISTAKES_NO_UPDATE_CHECK".to_string(), "1".to_string()),
         ];
+        // Without a terminal ssh would otherwise turn to a graphical prompt.
+        let ssh_env = || {
+            let mut env = quiet_env.clone();
+            env.push(("SSH_ASKPASS_REQUIRE".into(), "never".into()));
+            env
+        };
         let inv = match self {
             ReadCommand::FleetSnapshot { fm_home, cache_dir } => {
                 let script = fm_home.join("bin").join("fm-fleet-snapshot.sh");
-                let mut env = quiet_env;
+                let mut env = ssh_env();
                 env.push(("FM_HOME".into(), fm_home.display().to_string()));
                 env.push((
                     "FM_SNAPSHOT_CACHE_DIR".into(),
@@ -201,6 +216,8 @@ impl ReadCommand {
                     cwd: Some(fm_home.clone()),
                     env,
                     timeout: Duration::from_secs(30),
+                    // It fetches remote second mates' summaries over ssh.
+                    no_terminal: true,
                 }
             }
             ReadCommand::NoMistakesStatus { worktree } => Invocation {
@@ -209,6 +226,7 @@ impl ReadCommand {
                 cwd: Some(worktree.clone()),
                 env: quiet_env,
                 timeout: Duration::from_secs(8),
+                no_terminal: false,
             },
             ReadCommand::GhGraphql { query } => {
                 let head = query.trim_start();
@@ -231,6 +249,7 @@ impl ReadCommand {
                     cwd: None,
                     env: quiet_env,
                     timeout: Duration::from_secs(20),
+                    no_terminal: false,
                 }
             }
             ReadCommand::GhApiGet { path, etag } => {
@@ -261,6 +280,7 @@ impl ReadCommand {
                     cwd: None,
                     env: quiet_env,
                     timeout: Duration::from_secs(20),
+                    no_terminal: false,
                 }
             }
             ReadCommand::QuotaAxi { providers } => {
@@ -284,6 +304,7 @@ impl ReadCommand {
                     cwd: None,
                     env: quiet_env,
                     timeout: Duration::from_secs(20),
+                    no_terminal: false,
                 }
             }
             ReadCommand::SystemctlShow { unit, user } => {
@@ -308,6 +329,7 @@ impl ReadCommand {
                     cwd: None,
                     env,
                     timeout: Duration::from_secs(5),
+                    no_terminal: false,
                 }
             }
             ReadCommand::RemoteFleetSnapshot {
@@ -320,7 +342,7 @@ impl ReadCommand {
                     )));
                 }
                 let script = fm_home.join("bin").join("fm-on.sh");
-                let mut env = quiet_env;
+                let mut env = ssh_env();
                 env.push(("FM_HOME".into(), fm_home.display().to_string()));
                 // fm-on.sh's own bounds, kept short so an unreachable
                 // machine fails fast instead of holding its turn.
@@ -340,6 +362,7 @@ impl ReadCommand {
                     cwd: Some(fm_home.clone()),
                     env,
                     timeout: Duration::from_secs(45),
+                    no_terminal: true,
                 }
             }
             ReadCommand::RemoteHost { alias, paths } => {
@@ -372,8 +395,9 @@ impl ReadCommand {
                     program: "ssh".into(),
                     args,
                     cwd: None,
-                    env: quiet_env,
+                    env: ssh_env(),
                     timeout: Duration::from_secs(15),
+                    no_terminal: true,
                 }
             }
         };
@@ -391,8 +415,20 @@ fn run_invocation(inv: &Invocation) -> Result<Output, ExecError> {
     cmd.args(&inv.args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+        .stderr(Stdio::piped());
+    // Either way the child leads its own process group, so a timeout can
+    // kill it together with every helper it started.
+    if inv.no_terminal {
+        // SAFETY: setsid is async-signal-safe and touches no memory.
+        unsafe {
+            cmd.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+    } else {
+        cmd.process_group(0);
+    }
     if let Some(dir) = &inv.cwd {
         cmd.current_dir(dir);
     }
@@ -621,6 +657,7 @@ mod tests {
             cwd: None,
             env: vec![],
             timeout: Duration::from_secs(1),
+            no_terminal: false,
         };
         assert!(matches!(run_invocation(&inv), Err(ExecError::NotFound(_))));
     }
@@ -633,9 +670,83 @@ mod tests {
             cwd: None,
             env: vec![],
             timeout: Duration::from_millis(200),
+            no_terminal: false,
         };
         let t = Instant::now();
         assert!(matches!(run_invocation(&inv), Err(ExecError::TimedOut(_))));
         assert!(t.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn reads_that_may_use_ssh_get_no_terminal() {
+        for c in [
+            ReadCommand::FleetSnapshot {
+                fm_home: "/fm".into(),
+                cache_dir: "/c".into(),
+            },
+            ReadCommand::RemoteFleetSnapshot {
+                fm_home: "/fm".into(),
+                secondmate: "office".into(),
+            },
+            ReadCommand::RemoteHost {
+                alias: "build-server".into(),
+                paths: vec![],
+            },
+        ] {
+            let inv = c.invocation().unwrap();
+            assert!(inv.no_terminal, "{inv:?}");
+            assert!(
+                inv.env
+                    .contains(&("SSH_ASKPASS_REQUIRE".into(), "never".into())),
+                "{inv:?}"
+            );
+        }
+    }
+
+    /// A stand-in ssh that asks on the terminal when it can open it, then
+    /// hangs with a helper that holds its output open.
+    #[test]
+    fn a_hanging_ssh_has_no_terminal_and_dies_with_its_helpers() {
+        let real = ReadCommand::RemoteHost {
+            alias: "build-server".into(),
+            paths: vec![],
+        }
+        .invocation()
+        .unwrap();
+        let inv = Invocation {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                "if (: > /dev/tty) 2>/dev/null; then echo asked; exit 0; fi; sleep 30 & sleep 30"
+                    .into(),
+            ],
+            timeout: Duration::from_millis(500),
+            ..real
+        };
+        let t = Instant::now();
+        let got = run_invocation(&inv);
+        assert!(matches!(got, Err(ExecError::TimedOut(_))), "{got:?}");
+        // The answer is read to its end, so a surviving helper would hold it.
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_failure_shows_the_first_line_that_says_something() {
+        let failed = |stderr: &str| {
+            ExecError::Failed {
+                code: Some(255),
+                stderr: stderr.into(),
+                stdout: String::new(),
+            }
+            .to_string()
+        };
+        assert_eq!(
+            failed("\nHost key verification failed.\n"),
+            "exit 255: Host key verification failed."
+        );
+        assert_eq!(
+            failed("@@@@@@@@\n@  WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!  @\n@@@@@@@@\n"),
+            "exit 255: WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"
+        );
     }
 }

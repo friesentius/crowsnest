@@ -3218,6 +3218,125 @@ fn an_unreachable_remote_keeps_its_last_rows_and_says_why() {
     }
 }
 
+/// The remote fleet above with a worker its home reads as working from its
+/// run step, whose last status line is 41 minutes old, last read `ago`.
+fn with_remote_run(ago: i64, error: Option<&str>) -> Snapshot {
+    let mut s = with_remote();
+    let mut run = worker("app-fix", "app", "working", "fixing it", 41 * 60, s.now);
+    run.source = "run-step".into();
+    let r = &mut s.remotes[0];
+    r.fleet.as_mut().unwrap().workers.push(run);
+    r.read = Freshness {
+        ok_at: Some(s.now - ago),
+        error: error.map(Into::into),
+    };
+    let merged = remote::merge(s.fleet.as_ref().unwrap(), &s.remotes);
+    s.fleet = Some(merged);
+    s
+}
+
+/// The two lines of the row that shows `needle`, and the style of its name.
+fn row_lines(s: &Snapshot, w: u16, needle: &str) -> (String, Modifier) {
+    let term = draw(s, &app_for(s), w, 50);
+    let text = term.backend().to_string();
+    let lines: Vec<&str> = text.lines().collect();
+    let y = lines
+        .iter()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no {needle}:\n{text}"));
+    let buf = term.backend().buffer();
+    let x = (0..w)
+        .find(|x| {
+            needle
+                .chars()
+                .enumerate()
+                .all(|(i, c)| buf[(x + i as u16, y as u16)].symbol() == c.to_string())
+        })
+        .unwrap();
+    let style = buf[(x, y as u16)].modifier;
+    (format!("{}\n{}", lines[y], lines[y + 1]), style)
+}
+
+#[test]
+fn a_remotes_rows_say_when_they_are_out_of_date_and_recover() {
+    utc();
+    let failed = "fleet: exit 255: Connection timed out";
+    for w in [80, 100, 180] {
+        // Read lately: the running step speaks for the quiet worker.
+        let (row, style) = row_lines(&with_remote_run(20, None), w, "office/app-fix");
+        assert!(row.contains("WORKING"), "{row}");
+        assert!(!row.contains("read "), "{row}");
+        assert!(!style.contains(Modifier::DIM));
+
+        // The last read failed, or the last good one is simply too old.
+        for (ago, error, says) in [
+            (60, Some(failed), "\u{25b2} read 1m ago"),
+            (4 * 3600, Some(failed), "\u{25b2} read 4h"),
+            (181, None, "\u{25b2} read 3m ago"),
+        ] {
+            let s = with_remote_run(ago, error);
+            let (row, style) = row_lines(&s, w, "office/app-fix");
+            assert!(row.contains("STALE"), "{w}: {row}");
+            assert!(row.contains(says), "{w}: {row}");
+            assert!(style.contains(Modifier::DIM), "{w}: {row}");
+            // A worker heard from lately keeps its state, marked as old.
+            let (row, style) = row_lines(&s, w, "office/docs");
+            assert!(row.contains("WORKING") && row.contains(says), "{w}: {row}");
+            assert!(!row.contains("agent busy"), "{w}: {row}");
+            assert!(style.contains(Modifier::DIM), "{w}: {row}");
+            // This machine's rows are not marked.
+            let (row, _) = row_lines(&s, w, "bs-p1a-parity");
+            assert!(!row.contains("\u{25b2}"), "{w}: {row}");
+        }
+
+        // The next good read clears it.
+        let mut s = with_remote_run(4 * 3600, Some(failed));
+        s.remotes[0].read = Freshness {
+            ok_at: Some(s.now),
+            error: None,
+        };
+        let (row, style) = row_lines(&s, w, "office/app-fix");
+        assert!(row.contains("WORKING") && !row.contains("read "), "{row}");
+        assert!(!style.contains(Modifier::DIM));
+    }
+}
+
+#[test]
+fn a_remotes_rows_are_overdue_after_three_of_its_own_intervals() {
+    let secs = |remote_seconds| {
+        Settings {
+            remote_seconds,
+            ..Default::default()
+        }
+        .thresholds()
+        .remote_overdue_secs
+    };
+    assert_eq!(secs(60), Thresholds::DEFAULT_REMOTE_OVERDUE_SECS);
+    assert_eq!(secs(600), 1800);
+    // Never sooner than a slow read (45 s) may take.
+    assert_eq!(secs(15), 60);
+}
+
+#[test]
+fn children_of_a_remote_never_read_are_marked_too() {
+    utc();
+    let mut s = with_remote();
+    // Only what this home's summary says of them is known.
+    for w in &mut s.fleet.as_mut().unwrap().workers {
+        if w.parent.as_deref() == Some("office") {
+            w.host = None;
+        }
+    }
+    s.remotes[0].fleet = None;
+    s.remotes[0].read = Freshness {
+        ok_at: None,
+        error: Some("fleet: exit 255: Connection timed out".into()),
+    };
+    let (row, style) = row_lines(&s, 100, "office/docs-audit");
+    assert!(row.contains("\u{25b2} not read"), "{row}");
+    assert!(style.contains(Modifier::DIM));
+}
+
 #[test]
 fn without_remotes_there_is_one_host_box() {
     utc();

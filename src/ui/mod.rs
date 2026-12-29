@@ -474,7 +474,11 @@ fn now_text(row: &Row, now: i64) -> String {
                 };
             }
             match (row.state, note) {
-                (WorkerState::Working, _) if w.source == "pane" && w.detail.contains("busy") => {
+                (WorkerState::Working, _)
+                    if row.out_of_date.is_none()
+                        && w.source == "pane"
+                        && w.detail.contains("busy") =>
+                {
                     format!(
                         "{} (agent busy)",
                         w.last_event
@@ -514,7 +518,18 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
         t.bold(),
     ));
     let badge = format!("{} {}", t.state_glyph(row.state), row.state.word());
-    l1.push(span(rpad(&badge, 10), t.state(row.state)));
+    // An out-of-date row is dimmed, except a state that needs attention.
+    let old = row.out_of_date.is_some();
+    let calm = !matches!(
+        row.state,
+        WorkerState::Captain | WorkerState::Blocked | WorkerState::Failed | WorkerState::Stale
+    );
+    let badge_style = if old && calm {
+        t.dim()
+    } else {
+        t.state(row.state)
+    };
+    l1.push(span(rpad(&badge, 10), badge_style));
     l1.push(span(" ", Style::new()));
     let name = match &wk.parent {
         Some(p) => format!("{p}/{}", wk.id),
@@ -522,13 +537,15 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
     };
     let name_style = if selected || row.state == WorkerState::Captain {
         t.bold()
+    } else if old {
+        t.dim()
     } else {
         t.plain()
     };
     l1.push(span(rpad(&name, cols.task), name_style));
     l1.push(span(" ", Style::new()));
     if let Some(p) = cols.project {
-        let st = if matches!(row.state, WorkerState::Idle | WorkerState::Unknown) {
+        let st = if old || matches!(row.state, WorkerState::Idle | WorkerState::Unknown) {
             t.dim()
         } else {
             t.plain()
@@ -575,6 +592,13 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
         .map(|a| changed_tag(t, a));
     let tag_w = tag.as_ref().map_or(0, |(text, _)| text.width() + 1);
     let mut l2 = vec![span(" ".repeat(PREFIX), Style::new())];
+    if let Some(o) = row.out_of_date {
+        let read = match o.age(view.snap.now) {
+            Some(a) => format!("read {} ago", timefmt::dur(a)),
+            None => "not read".into(),
+        };
+        l2.push(span(format!("{} {read}  ", t.warn_glyph()), t.warn()));
+    }
     // `↳1/3 `: how many of its subagents, at every depth, are running. It
     // leads the second line, so the name keeps its room and the count sits
     // over the rows of the running ones.

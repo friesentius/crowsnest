@@ -345,6 +345,8 @@ impl Settings {
             parked_secs: self.parked_minutes as i64 * 60,
             wait_grace_secs: self.wait_grace_minutes as i64 * 60,
             subagent_running_secs: self.subagent_running_minutes as i64 * 60,
+            // Three missed reads, and never sooner than one slow read takes.
+            remote_overdue_secs: (self.remote_seconds as i64 * 3).max(60),
         }
     }
 

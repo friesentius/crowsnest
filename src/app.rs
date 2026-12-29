@@ -2,7 +2,7 @@
 
 use crate::config::{self, Overrides, Panel, Settings};
 use crate::model::{
-    BacklogItem, BacklogState, CheckState, Fleet, Pipeline, PrChecks, RunnerThresholds,
+    BacklogItem, BacklogState, CheckState, Fleet, OutOfDate, Pipeline, PrChecks, RunnerThresholds,
     ScoutReport, Snapshot, Stale, Subagents, Thresholds, Worker, WorkerState, classify,
 };
 use crate::options::{self, Category, Item, RunnerList, Target};
@@ -890,6 +890,9 @@ pub struct Row<'a> {
     pub stale: Option<Stale>,
     /// Its subagents, once they have been read.
     pub subagents: Option<&'a Subagents>,
+    /// Set for a remote second mate's worker whose home was not read lately:
+    /// the row shows how it was then.
+    pub out_of_date: Option<OutOfDate>,
 }
 
 impl Row<'_> {
@@ -1028,7 +1031,12 @@ pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
             // machine, and a local task of the same name is not it.
             let local = !w.is_remote_child();
             let pipeline = local.then(|| snap.pipelines.get(&w.id)).flatten();
-            let (state, stale) = classify(w, pipeline, snap.now, th);
+            let out_of_date = w
+                .parent
+                .as_ref()
+                .and_then(|p| snap.remotes.iter().find(|r| r.id == *p))
+                .and_then(|r| r.out_of_date(snap.now, th));
+            let (state, stale) = classify(w, pipeline, out_of_date, snap.now, th);
             let pr_url = w
                 .pr_url
                 .as_deref()
@@ -1040,6 +1048,7 @@ pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
                 pr: pr_url.and_then(|u| snap.prs.get(u)),
                 stale,
                 subagents: local.then(|| snap.subagents.get(&w.id)).flatten(),
+                out_of_date,
             }
         })
         .collect();
