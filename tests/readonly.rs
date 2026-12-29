@@ -7,9 +7,13 @@ use crowsnest::exec::ReadCommand;
 use crowsnest::sources::subagents;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::thread;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
 
@@ -555,6 +559,14 @@ fn the_allowlist_refuses_writes() {
         unit: "--now".into(),
         user: true
     }));
+    assert!(refused(ReadCommand::RemoteFleetSnapshot {
+        fm_home: "/fm".into(),
+        secondmate: "--stdin".into()
+    }));
+    assert!(refused(ReadCommand::RemoteHost {
+        alias: "build-server".into(),
+        paths: vec!["/srv/x'; rm -rf / #".into()]
+    }));
     // Every allowed invocation is free of mutating words.
     let all = [
         ReadCommand::FleetSnapshot {
@@ -582,6 +594,14 @@ fn the_allowlist_refuses_writes() {
             unit: "actions-runner-pantry.service".into(),
             user: true,
         },
+        ReadCommand::RemoteFleetSnapshot {
+            fm_home: "/fm".into(),
+            secondmate: "office".into(),
+        },
+        ReadCommand::RemoteHost {
+            alias: "build-server".into(),
+            paths: vec!["/srv/fm-homes/office".into()],
+        },
     ];
     for c in all {
         let inv = c.invocation().unwrap();
@@ -590,4 +610,313 @@ fn the_allowlist_refuses_writes() {
             "{inv:?}"
         );
     }
+}
+
+/// How the shims for the remote machine behave.
+#[derive(Clone, Copy, PartialEq)]
+enum Remote {
+    Up,
+    Unreachable,
+    /// Its ssh has a question, which it asks on the terminal if it has one.
+    /// crowsnest is then run on a terminal of its own.
+    Asking,
+}
+
+/// What a stand-in ssh does with a question: ask it on `/dev/tty`, whatever
+/// its stdin and stderr are, or fail when there is no terminal.
+const ASK: &str = r#"if (printf 'password: ' > /dev/tty) 2>/dev/null; then echo asked >> "$CN_ROOT/asked"; fi
+"#;
+
+/// Run `cmd` as the leader of a new session on a new terminal. Returns its
+/// output and everything written to that terminal, which starts with `ready`
+/// written through `/dev/tty` to prove that it can be opened.
+fn output_on_a_terminal(cmd: &Command) -> (Output, String) {
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: both descriptors are out-parameters; the optional ones are null.
+    let opened = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0, "{}", std::io::Error::last_os_error());
+    // Keep them out of the commands other tests start.
+    for fd in [master, slave] {
+        // SAFETY: changing the flags of a descriptor opened above.
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+    }
+    // SAFETY: openpty just returned them, and nothing else owns them.
+    let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    let mut on_tty = Command::new("sh");
+    on_tty
+        .args(["-c", "printf ready > /dev/tty; exec \"$@\"", "sh"])
+        .arg(cmd.get_program())
+        .args(cmd.get_args())
+        .stdin(slave.try_clone().unwrap());
+    for (k, v) in cmd.get_envs() {
+        on_tty.env(k, v.unwrap());
+    }
+    // SAFETY: setsid and ioctl are async-signal-safe and touch no memory.
+    unsafe {
+        on_tty.pre_exec(|| {
+            if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    on_tty.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Read the terminal while the command runs: some systems drop what is
+    // unread when its session ends.
+    let reader = thread::spawn(move || {
+        let (mut tty, mut buf) = (Vec::new(), [0; 1024]);
+        let mut master = fs::File::from(master);
+        // Ends, with an error on Linux, once nothing has the terminal open.
+        while let Ok(n @ 1..) = master.read(&mut buf) {
+            tty.extend_from_slice(&buf[..n]);
+        }
+        tty
+    });
+    let child = on_tty.spawn().unwrap();
+    drop((on_tty, slave));
+    let out = child.wait_with_output().unwrap();
+    let tty = reader.join().unwrap();
+    (out, String::from_utf8_lossy(&tty).into_owned())
+}
+
+/// A scratch home whose registry names one remote second mate, `office`, on
+/// the machine `build-server`, with logging shims for `fm-on.sh` and `ssh` that
+/// answer as that machine would, or fail as an unreachable one does.
+/// Returns the `--once` snapshot and the calls made.
+fn run_with_remote(name: &str, remote: Remote) -> (serde_json::Value, Vec<Call>, PathBuf) {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("readonly-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let (home, shims, log) = (root.join("fm"), root.join("shims"), root.join("calls"));
+    // A path the remote worker has on its own machine that also exists
+    // here: crowsnest must not read a pipeline from it.
+    let lookalike = root.join("worktrees/app-fix");
+    for d in [
+        home.join("bin"),
+        home.join("state"),
+        shims.clone(),
+        log.clone(),
+        lookalike.clone(),
+    ] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(home.join("state/office.status"), "working: example\n").unwrap();
+
+    let mut local: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(format!("{FIXTURES}/fleet-snapshot.json")).unwrap(),
+    )
+    .unwrap();
+    local["tasks"].as_array_mut().unwrap().push(serde_json::json!({
+        "id": "office", "kind": "secondmate", "mode": "secondmate",
+        "remote": {"host": "build-server", "root": "/srv/firstmate"},
+        "current_state": {"state": "unknown", "source": "none", "detail": "remote endpoint liveness not collected by fleet snapshot"},
+    }));
+    local["secondmate_current"]["registry"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "office", "home": "/srv/fm-homes/office", "host": "build-server",
+            "root": "/srv/firstmate", "remote": true, "registered": true, "registry_error": null,
+        }));
+    fs::write(root.join("local.json"), local.to_string()).unwrap();
+    let remote_fleet = serde_json::json!({
+        "schema": "fm-fleet-snapshot.v1",
+        "generated": "2026-11-19T14:26:26Z",
+        "tasks": [{
+            "id": "app-fix", "kind": "ship", "mode": "no-mistakes", "branch": "fm/app-fix",
+            "paths": {"worktree": {"path": lookalike, "present": true}},
+            "current_state": {"state": "working", "source": "run-step", "detail": "validating"},
+            "pr": {"url": "https://github.com/acme/pantry/pull/122"},
+        }],
+    });
+    fs::write(root.join("remote.json"), remote_fleet.to_string()).unwrap();
+
+    let logger = r#"{ printf '%s' "$(basename "$0")"; for a in "$@"; do printf '\037%s' "$a"; done; printf '\036%s\036%s\n' "$PWD" "$FM_SNAPSHOT_CACHE_DIR"; } > "$(mktemp "$CN_LOG/call.XXXXXX")"
+"#;
+    write_exec(
+        &home.join("bin/fm-fleet-snapshot.sh"),
+        // Firstmate's snapshot fetches remote summaries over ssh itself.
+        &format!("{logger}{ASK}cat \"$CN_ROOT/local.json\"\n"),
+    );
+    let (fm_on, ssh) = match remote {
+        Remote::Up => (
+            "cat \"$CN_ROOT/remote.json\"\n".to_string(),
+            "cat \"$CN_FIXTURES/remote-host.txt\"\n".to_string(),
+        ),
+        Remote::Unreachable => {
+            let refused = "echo 'ssh: connect to host build-server port 22: Connection timed out' >&2; exit 255\n";
+            (refused.to_string(), refused.to_string())
+        }
+        Remote::Asking => {
+            let ask = format!("{ASK}echo 'Host key verification failed.' >&2; exit 255\n");
+            (ask.clone(), ask)
+        }
+    };
+    write_exec(&home.join("bin/fm-on.sh"), &format!("{logger}{fm_on}"));
+    write_exec(&shims.join("ssh"), &format!("{logger}{ssh}"));
+    write_exec(
+        &shims.join("no-mistakes"),
+        &format!("{logger}echo \"current_branch: main\"\n"),
+    );
+    let config_dir = root.join("config");
+    fs::create_dir_all(config_dir.join("crowsnest")).unwrap();
+    fs::write(
+        config_dir.join("crowsnest/config.toml"),
+        "[runners]\nprocesses = false\n",
+    )
+    .unwrap();
+
+    let before = fingerprint(&home);
+    let path = format!(
+        "{}:{}",
+        shims.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_crowsnest"));
+    cmd.args([
+        "--once",
+        "--no-github",
+        "--no-quota",
+        "--disk",
+        "/",
+        "--fm-home",
+    ])
+    .arg(&home)
+    .arg("--cache-dir")
+    .arg(root.join("cache"))
+    .arg("--runner-root")
+    .arg(root.join("no-runners"))
+    .env("PATH", path)
+    .env("HOME", &root)
+    .env("XDG_CONFIG_HOME", &config_dir)
+    .env("CN_LOG", &log)
+    .env("CN_ROOT", &root)
+    .env("CN_FIXTURES", FIXTURES);
+    let out = if remote == Remote::Asking {
+        let (out, tty) = output_on_a_terminal(&cmd);
+        assert_eq!(tty, "ready", "something wrote to crowsnest's terminal");
+        out
+    } else {
+        cmd.output().unwrap()
+    };
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(before == fingerprint(&home), "a file under FM_HOME changed");
+    let snap: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let calls = calls(&log);
+    // Every remote read is the documented one, with nothing forwarded.
+    for c in &calls {
+        let args: Vec<&str> = c.args.iter().map(String::as_str).collect();
+        for a in &args {
+            assert!(
+                !MUTATING.contains(a),
+                "{} {args:?} has mutating word {a}",
+                c.program
+            );
+        }
+        match c.program.as_str() {
+            "fm-fleet-snapshot.sh" => assert_eq!(args, ["--json"]),
+            "fm-on.sh" => assert_eq!(args, ["office", "fm-fleet-snapshot.sh", "--json"]),
+            "ssh" => {
+                let n = args.len();
+                assert_eq!(args[n - 3..n - 1], ["--", "build-server"]);
+                for o in [
+                    "BatchMode=yes",
+                    "ForwardAgent=no",
+                    "ClearAllForwardings=yes",
+                ] {
+                    assert!(args.contains(&o), "{args:?}");
+                }
+                let script = args[n - 1];
+                assert!(script.contains("df -P -k / '/srv/fm-homes/office' '/srv/firstmate'"));
+                for verb in ["rm ", "mv ", "kill", "tee", ">"] {
+                    assert!(
+                        !script.replace("2>/dev/null", "").contains(verb),
+                        "{verb} in {script}"
+                    );
+                }
+            }
+            "no-mistakes" => assert!(
+                !c.cwd.starts_with(lookalike.to_str().unwrap()),
+                "a remote worker's pipeline was read here"
+            ),
+            other => panic!("unexpected program {other}"),
+        }
+    }
+    (snap, calls, root)
+}
+
+#[test]
+fn remote_second_mates_are_read_through_fm_on_and_ssh_only() {
+    let (snap, calls, root) = run_with_remote("remote", Remote::Up);
+    let programs: Vec<&str> = calls.iter().map(|c| c.program.as_str()).collect();
+    assert!(
+        programs.contains(&"fm-on.sh") && programs.contains(&"ssh"),
+        "{programs:?}"
+    );
+    let f = &snap["fresh"]["remote"];
+    assert!(f["error"].is_null(), "{}", f["error"]);
+    // The remote worker sits right after its second mate, marked as remote.
+    let workers = snap["fleet"]["workers"].as_array().unwrap();
+    let at = workers.iter().position(|w| w["id"] == "office").unwrap();
+    let child = &workers[at + 1];
+    assert_eq!(child["id"], "app-fix");
+    assert_eq!(child["parent"], "office");
+    assert_eq!(child["host"], "build-server");
+    assert!(child["worktree"].is_null());
+    assert!(snap["pipelines"].get("app-fix").is_none());
+    // The machine's health, labelled with its alias; usage is never read.
+    let h = &snap["remote_hosts"][0];
+    assert_eq!(h["alias"], "build-server");
+    assert_eq!(h["host"]["cpus"], 8);
+    assert_eq!(h["host"]["disks"].as_array().unwrap().len(), 2);
+    assert!(snap["quota"].as_array().unwrap().is_empty());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_unreachable_remote_is_flagged_and_the_local_fleet_still_shows() {
+    let (snap, _, root) = run_with_remote("remote-down", Remote::Unreachable);
+    let err = snap["fresh"]["remote"]["error"].as_str().unwrap();
+    assert!(err.contains("office: fleet: exit 255"), "{err}");
+    assert!(err.contains("build-server: host: exit 255"), "{err}");
+    // The local tiers are untouched by it.
+    for tier in ["host", "fleet"] {
+        assert!(snap["fresh"][tier]["error"].is_null(), "{tier}");
+    }
+    let workers = snap["fleet"]["workers"].as_array().unwrap();
+    assert!(workers.iter().any(|w| w["id"] == "office"));
+    assert!(!workers.iter().any(|w| w["id"] == "app-fix"));
+    assert!(snap["remote_hosts"][0]["host"].is_null());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_question_from_ssh_never_reaches_the_terminal() {
+    let (snap, calls, root) = run_with_remote("remote-asks", Remote::Asking);
+    for program in ["fm-fleet-snapshot.sh", "fm-on.sh", "ssh"] {
+        assert!(calls.iter().any(|c| c.program == program), "{program}");
+    }
+    assert!(!root.join("asked").exists(), "a read opened the terminal");
+    // It fails at once, and says why.
+    let err = snap["fresh"]["remote"]["error"].as_str().unwrap();
+    for read in ["office: fleet", "build-server: host"] {
+        let want = format!("{read}: exit 255: Host key verification failed.");
+        assert!(err.contains(&want), "{err}");
+    }
+    let _ = fs::remove_dir_all(&root);
 }

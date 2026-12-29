@@ -22,6 +22,7 @@ Crowsnest is a renderer, so it is the missing render half of #5499, and the natu
   It reads no firstmate file directly: the fleet is refreshed on its own interval (or on demand with `r`), with no file-change trigger.
   One exception, outside firstmate: the subagents a Claude worker starts are read from Claude Code's own session files (`<claude projects root>/<worktree slug>/<session>/subagents/agent-*.meta.json` and the tail of each `agent-*.jsonl`), because no firstmate contract carries them yet.
   That source only reads, never deserializes prompt or output text, and is the first thing to drop when a contract field (below) exists.
+  Remote second mates are read through the same contract on their own machine: the registry comes from the snapshot (`secondmate_current.registry`), each remote home's fleet from `bin/fm-on.sh <id> fm-fleet-snapshot.sh --json`, and its machine's health from one fixed, read-only `ssh -o BatchMode=yes` command.
 - **No hard-coded home.**
   The firstmate home comes from `--fm-home` or `FM_HOME`, and nothing in the code names a machine, user, project or account.
   Runner directories and disks are discovered or configured.

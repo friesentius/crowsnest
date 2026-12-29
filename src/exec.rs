@@ -36,6 +36,70 @@ pub enum ReadCommand {
     QuotaAxi { providers: Vec<String> },
     /// `systemctl [--user] show --property=... -- <unit>`: a runner's service.
     SystemctlShow { unit: String, user: bool },
+    /// `<fm_home>/bin/fm-on.sh <secondmate> fm-fleet-snapshot.sh --json`: the
+    /// fleet snapshot of a remote second mate's own home, run on its machine
+    /// through the watched home's documented remote route. `fm-on.sh` runs
+    /// only tracked `bin/fm-*.sh` commands, never forwards the agent, and
+    /// takes its route from the home's registry.
+    RemoteFleetSnapshot {
+        fm_home: PathBuf,
+        secondmate: String,
+    },
+    /// `ssh -o BatchMode=yes ... -- <alias> <fixed read>`: one read of a
+    /// remote machine's `/proc` load, memory and pressure files, its CPU
+    /// count, and `df -P -k` of `/` and `paths`. Nothing is forwarded.
+    RemoteHost { alias: String, paths: Vec<String> },
+}
+
+/// Seconds `ssh` may take to connect before a remote read gives up.
+pub const REMOTE_CONNECT_SECS: u64 = 5;
+
+/// The marker that starts each part of a [`ReadCommand::RemoteHost`] answer:
+/// `@@crowsnest <part>` on a line of its own.
+pub const REMOTE_PART: &str = "@@crowsnest";
+
+/// The fixed command a remote host read runs, for `/` and `paths` (each
+/// already checked with [`valid_remote_path`], so single quotes hold it).
+pub fn remote_host_script(paths: &[String]) -> String {
+    let mut df = String::from("df -P -k /");
+    for p in paths {
+        df.push_str(&format!(" '{p}'"));
+    }
+    [
+        ("load", "cat /proc/loadavg".to_string()),
+        ("cpus", "nproc".to_string()),
+        ("meminfo", "cat /proc/meminfo".to_string()),
+        ("psi-memory", "cat /proc/pressure/memory".to_string()),
+        ("psi-cpu", "cat /proc/pressure/cpu".to_string()),
+        ("df", df),
+    ]
+    .iter()
+    .map(|(part, cmd)| format!("echo {REMOTE_PART} {part}; {cmd} 2>/dev/null"))
+    .chain(std::iter::once(format!("echo {REMOTE_PART} end")))
+    .collect::<Vec<_>>()
+    .join("; ")
+}
+
+/// A second mate id or SSH alias, as `fm-on.sh` accepts one:
+/// `[A-Za-z0-9._-]+`, not starting with `-`.
+pub fn valid_route(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.len() <= 128
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// An absolute remote path with no traversal, no empty components, and no
+/// character a shell treats specially, so it can be single-quoted into the
+/// fixed remote read.
+pub fn valid_remote_path(p: &str) -> bool {
+    p.starts_with('/')
+        && p.len() <= 512
+        && !p.contains("//")
+        && p.split('/').all(|c| c != "." && c != "..")
+        && p.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+@".contains(c))
 }
 
 /// The unit properties [`ReadCommand::SystemctlShow`] asks for.
@@ -112,6 +176,10 @@ pub struct Invocation {
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
     pub timeout: Duration,
+    /// Run in a session of its own, without crowsnest's terminal: for every
+    /// command that may start `ssh`, which asks its questions on `/dev/tty`
+    /// whatever its stdin is. With no terminal it fails at once instead.
+    pub no_terminal: bool,
 }
 
 impl ReadCommand {
@@ -122,10 +190,16 @@ impl ReadCommand {
             ("GH_NO_UPDATE_NOTIFIER".to_string(), "1".to_string()),
             ("NO_MISTAKES_NO_UPDATE_CHECK".to_string(), "1".to_string()),
         ];
+        // Without a terminal ssh would otherwise turn to a graphical prompt.
+        let ssh_env = || {
+            let mut env = quiet_env.clone();
+            env.push(("SSH_ASKPASS_REQUIRE".into(), "never".into()));
+            env
+        };
         let inv = match self {
             ReadCommand::FleetSnapshot { fm_home, cache_dir } => {
                 let script = fm_home.join("bin").join("fm-fleet-snapshot.sh");
-                let mut env = quiet_env;
+                let mut env = ssh_env();
                 env.push(("FM_HOME".into(), fm_home.display().to_string()));
                 env.push((
                     "FM_SNAPSHOT_CACHE_DIR".into(),
@@ -137,6 +211,8 @@ impl ReadCommand {
                     cwd: Some(fm_home.clone()),
                     env,
                     timeout: Duration::from_secs(30),
+                    // It fetches remote second mates' summaries over ssh.
+                    no_terminal: true,
                 }
             }
             ReadCommand::NoMistakesStatus { worktree } => Invocation {
@@ -145,6 +221,7 @@ impl ReadCommand {
                 cwd: Some(worktree.clone()),
                 env: quiet_env,
                 timeout: Duration::from_secs(8),
+                no_terminal: false,
             },
             ReadCommand::GhGraphql { query } => {
                 let head = query.trim_start();
@@ -167,6 +244,7 @@ impl ReadCommand {
                     cwd: None,
                     env: quiet_env,
                     timeout: Duration::from_secs(20),
+                    no_terminal: false,
                 }
             }
             ReadCommand::GhApiGet { path, etag } => {
@@ -197,6 +275,7 @@ impl ReadCommand {
                     cwd: None,
                     env: quiet_env,
                     timeout: Duration::from_secs(20),
+                    no_terminal: false,
                 }
             }
             ReadCommand::QuotaAxi { providers } => {
@@ -220,6 +299,7 @@ impl ReadCommand {
                     cwd: None,
                     env: quiet_env,
                     timeout: Duration::from_secs(20),
+                    no_terminal: false,
                 }
             }
             ReadCommand::SystemctlShow { unit, user } => {
@@ -244,6 +324,75 @@ impl ReadCommand {
                     cwd: None,
                     env,
                     timeout: Duration::from_secs(5),
+                    no_terminal: false,
+                }
+            }
+            ReadCommand::RemoteFleetSnapshot {
+                fm_home,
+                secondmate,
+            } => {
+                if !valid_route(secondmate) {
+                    return Err(ExecError::Refused(format!(
+                        "unexpected second mate id {secondmate}"
+                    )));
+                }
+                let script = fm_home.join("bin").join("fm-on.sh");
+                let mut env = ssh_env();
+                env.push(("FM_HOME".into(), fm_home.display().to_string()));
+                // fm-on.sh's own bounds, kept short so an unreachable
+                // machine fails fast instead of holding its turn.
+                env.push((
+                    "FM_SSH_CONNECT_TIMEOUT".into(),
+                    REMOTE_CONNECT_SECS.to_string(),
+                ));
+                env.push(("FM_SSH_ALIVE_INTERVAL".into(), "5".into()));
+                env.push(("FM_SSH_ALIVE_COUNT_MAX".into(), "3".into()));
+                Invocation {
+                    program: script.display().to_string(),
+                    args: vec![
+                        secondmate.clone(),
+                        "fm-fleet-snapshot.sh".into(),
+                        "--json".into(),
+                    ],
+                    cwd: Some(fm_home.clone()),
+                    env,
+                    timeout: Duration::from_secs(45),
+                    no_terminal: true,
+                }
+            }
+            ReadCommand::RemoteHost { alias, paths } => {
+                if !valid_route(alias) {
+                    return Err(ExecError::Refused(format!("unexpected SSH alias {alias}")));
+                }
+                if let Some(p) = paths.iter().find(|p| !valid_remote_path(p)) {
+                    return Err(ExecError::Refused(format!("unexpected remote path {p}")));
+                }
+                let mut args: Vec<String> = [
+                    "BatchMode=yes".to_string(),
+                    format!("ConnectTimeout={REMOTE_CONNECT_SECS}"),
+                    "ServerAliveInterval=5".into(),
+                    "ServerAliveCountMax=2".into(),
+                    "ForwardAgent=no".into(),
+                    "ForwardX11=no".into(),
+                    "ClearAllForwardings=yes".into(),
+                    "SendEnv=-*".into(),
+                ]
+                .into_iter()
+                .flat_map(|o| ["-o".to_string(), o])
+                .collect();
+                args.extend([
+                    "-T".into(),
+                    "--".into(),
+                    alias.clone(),
+                    remote_host_script(paths),
+                ]);
+                Invocation {
+                    program: "ssh".into(),
+                    args,
+                    cwd: None,
+                    env: ssh_env(),
+                    timeout: Duration::from_secs(15),
+                    no_terminal: true,
                 }
             }
         };
@@ -261,8 +410,20 @@ fn run_invocation(inv: &Invocation) -> Result<Output, ExecError> {
     cmd.args(&inv.args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+        .stderr(Stdio::piped());
+    // Either way the child leads its own process group, so a timeout can
+    // kill it together with every helper it started.
+    if inv.no_terminal {
+        // SAFETY: setsid is async-signal-safe and touches no memory.
+        unsafe {
+            cmd.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
+    } else {
+        cmd.process_group(0);
+    }
     if let Some(dir) = &inv.cwd {
         cmd.current_dir(dir);
     }
@@ -435,6 +596,55 @@ mod tests {
     }
 
     #[test]
+    fn remote_reads_are_constrained() {
+        let fleet = |id: &str| ReadCommand::RemoteFleetSnapshot {
+            fm_home: "/fm".into(),
+            secondmate: id.into(),
+        };
+        let inv = fleet("office").invocation().unwrap();
+        assert_eq!(inv.program, "/fm/bin/fm-on.sh");
+        assert_eq!(inv.args, ["office", "fm-fleet-snapshot.sh", "--json"]);
+        assert!(inv.env.contains(&("FM_HOME".into(), "/fm".into())));
+        for bad in ["", "--stdin", "a b", "a;b", "../x"] {
+            assert!(
+                matches!(fleet(bad).invocation(), Err(ExecError::Refused(_))),
+                "{bad:?}"
+            );
+        }
+        let host = |alias: &str, path: &str| ReadCommand::RemoteHost {
+            alias: alias.into(),
+            paths: vec![path.into()],
+        };
+        let inv = host("build-server", "/srv/homes/office")
+            .invocation()
+            .unwrap();
+        assert_eq!(inv.program, "ssh");
+        let n = inv.args.len();
+        assert_eq!(inv.args[n - 3..n - 1], ["--", "build-server"]);
+        assert!(inv.args.contains(&"BatchMode=yes".to_string()));
+        assert!(inv.args.contains(&"ForwardAgent=no".to_string()));
+        let script = &inv.args[n - 1];
+        assert!(
+            script.contains("df -P -k / '/srv/homes/office'"),
+            "{script}"
+        );
+        assert!(script.contains("cat /proc/loadavg"), "{script}");
+        for (alias, path) in [
+            ("-oProxyCommand=x", "/srv"),
+            ("a b", "/srv"),
+            ("fm", "/srv/it's"),
+            ("fm", "/srv/$(id)"),
+            ("fm", "relative"),
+            ("fm", "/srv/../etc"),
+        ] {
+            assert!(
+                matches!(host(alias, path).invocation(), Err(ExecError::Refused(_))),
+                "{alias} {path}"
+            );
+        }
+    }
+
+    #[test]
     fn missing_program_is_reported() {
         let inv = Invocation {
             program: "crowsnest-definitely-missing-binary".into(),
@@ -442,6 +652,7 @@ mod tests {
             cwd: None,
             env: vec![],
             timeout: Duration::from_secs(1),
+            no_terminal: false,
         };
         assert!(matches!(run_invocation(&inv), Err(ExecError::NotFound(_))));
     }
@@ -454,9 +665,63 @@ mod tests {
             cwd: None,
             env: vec![],
             timeout: Duration::from_millis(200),
+            no_terminal: false,
         };
         let t = Instant::now();
         assert!(matches!(run_invocation(&inv), Err(ExecError::TimedOut(_))));
         assert!(t.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn reads_that_may_use_ssh_get_no_terminal() {
+        for c in [
+            ReadCommand::FleetSnapshot {
+                fm_home: "/fm".into(),
+                cache_dir: "/c".into(),
+            },
+            ReadCommand::RemoteFleetSnapshot {
+                fm_home: "/fm".into(),
+                secondmate: "office".into(),
+            },
+            ReadCommand::RemoteHost {
+                alias: "build-server".into(),
+                paths: vec![],
+            },
+        ] {
+            let inv = c.invocation().unwrap();
+            assert!(inv.no_terminal, "{inv:?}");
+            assert!(
+                inv.env
+                    .contains(&("SSH_ASKPASS_REQUIRE".into(), "never".into())),
+                "{inv:?}"
+            );
+        }
+    }
+
+    /// A stand-in ssh that asks on the terminal when it can open it, then
+    /// hangs with a helper that holds its output open.
+    #[test]
+    fn a_hanging_ssh_has_no_terminal_and_dies_with_its_helpers() {
+        let real = ReadCommand::RemoteHost {
+            alias: "build-server".into(),
+            paths: vec![],
+        }
+        .invocation()
+        .unwrap();
+        let inv = Invocation {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                "if (: > /dev/tty) 2>/dev/null; then echo asked; exit 0; fi; sleep 30 & sleep 30"
+                    .into(),
+            ],
+            timeout: Duration::from_millis(500),
+            ..real
+        };
+        let t = Instant::now();
+        let got = run_invocation(&inv);
+        assert!(matches!(got, Err(ExecError::TimedOut(_))), "{got:?}");
+        // The answer is read to its end, so a surviving helper would hold it.
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
     }
 }
