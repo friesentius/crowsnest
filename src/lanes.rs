@@ -590,7 +590,7 @@ pub fn stats(lane: &Lane, now: i64) -> Option<Stats> {
         .as_ref()
         .is_some_and(|c| now - c.elapsed >= since);
     Some(Stats {
-        busy_pct: (window >= 600).then(|| busy as f64 * 100.0 / window as f64),
+        busy_pct: (window >= 600).then_some(busy as f64 * 100.0 / window as f64),
         busy_from,
         jobs: today.len() + usize::from(current_today),
         since,
