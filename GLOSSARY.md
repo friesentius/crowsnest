@@ -18,6 +18,10 @@ _Avoid_: child agent, sub-worker
 A **Worker** in a second mate's home rather than this one. It is distinct from a **Subagent**, and is shown apart from this home's workers once a second mate exists.
 _Avoid_: child (alone), subagent
 
+**Remote second mate**:
+A second mate whose firstmate home is on another machine, reached over SSH through the alias its registry entry names (`host:` in `data/secondmates.md`). Its **Second mate's workers** are shown under its row as `<id>/<task>`, and its machine's health in a host box labelled with that alias.
+_Avoid_: remote host (the host is its machine)
+
 ### What the captain looks at
 
 **Fleet**:
