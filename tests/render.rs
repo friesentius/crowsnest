@@ -3269,14 +3269,15 @@ fn a_remotes_rows_say_when_they_are_out_of_date_and_recover() {
         assert!(!style.contains(Modifier::DIM));
 
         // The last read failed, or the last good one is simply too old.
-        for (ago, error, says) in [
-            (60, Some(failed), "\u{25b2} read 1m ago"),
-            (4 * 3600, Some(failed), "\u{25b2} read 4h"),
-            (181, None, "\u{25b2} read 3m ago"),
+        // The running step speaks for the worker until the read is stale too.
+        for (ago, error, says, state) in [
+            (60, Some(failed), "\u{25b2} read 1m ago", "WORKING"),
+            (4 * 3600, Some(failed), "\u{25b2} read 4h", "STALE"),
+            (181, None, "\u{25b2} read 3m ago", "WORKING"),
         ] {
             let s = with_remote_run(ago, error);
             let (row, style) = row_lines(&s, w, "office/app-fix");
-            assert!(row.contains("STALE"), "{w}: {row}");
+            assert!(row.contains(state), "{w}: {row}");
             assert!(row.contains(says), "{w}: {row}");
             assert!(style.contains(Modifier::DIM), "{w}: {row}");
             // A worker heard from lately keeps its state, marked as old.

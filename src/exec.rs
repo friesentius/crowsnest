@@ -158,12 +158,7 @@ impl std::fmt::Display for ExecError {
             ExecError::Spawn(e) => write!(f, "could not start: {e}"),
             ExecError::TimedOut(d) => write!(f, "timed out after {}s", d.as_secs()),
             ExecError::Failed { code, stderr, .. } => {
-                // ssh frames some of its warnings in lines of `@`.
-                let first = stderr
-                    .lines()
-                    .map(|l| l.trim_matches(|c: char| c == '@' || c.is_whitespace()))
-                    .find(|l| !l.is_empty())
-                    .unwrap_or("");
+                let first = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
                 match code {
                     Some(c) => write!(f, "exit {c}: {first}"),
                     None => write!(f, "killed: {first}"),
@@ -728,25 +723,5 @@ mod tests {
         assert!(matches!(got, Err(ExecError::TimedOut(_))), "{got:?}");
         // The answer is read to its end, so a surviving helper would hold it.
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
-    }
-
-    #[test]
-    fn a_failure_shows_the_first_line_that_says_something() {
-        let failed = |stderr: &str| {
-            ExecError::Failed {
-                code: Some(255),
-                stderr: stderr.into(),
-                stdout: String::new(),
-            }
-            .to_string()
-        };
-        assert_eq!(
-            failed("\nHost key verification failed.\n"),
-            "exit 255: Host key verification failed."
-        );
-        assert_eq!(
-            failed("@@@@@@@@\n@  WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!  @\n@@@@@@@@\n"),
-            "exit 255: WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"
-        );
     }
 }

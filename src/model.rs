@@ -1153,10 +1153,10 @@ pub fn classify(
 /// with `quiet` and no declared wait, when its last status line is older than
 /// the stale threshold.
 ///
-/// What a remote worker's home last said of its harness and run keeps it
-/// alive only while that reading is recent. Once it is `out_of_date`, the
-/// worker is judged by its last status line, or, with none, by how long ago
-/// its home was read.
+/// A remote worker last read as busy or running is taken as alive at that
+/// read: once the reading is `out_of_date`, it stays alive until the read too
+/// is older than the stale threshold. Any other out-of-date worker is judged
+/// by its last status line, or, with none, by how long ago its home was read.
 pub fn stale_for(
     w: &Worker,
     pipe: Option<&Pipeline>,
@@ -1181,13 +1181,11 @@ pub fn stale_for(
             ),
         });
     }
-    let current = out_of_date.is_none();
-    if current && w.source == "pane" && w.detail.contains("busy") {
-        return None;
-    }
-    if pipe.is_some_and(Pipeline::is_live)
-        || (current && w.is_remote_child() && w.source == "run-step" && w.fm_state == "working")
-    {
+    let read_age = out_of_date.and_then(|o| o.age(now));
+    let seen_running = (w.source == "pane" && w.detail.contains("busy"))
+        || (w.is_remote_child() && w.source == "run-step" && w.fm_state == "working");
+    let read_counts = out_of_date.is_none() || read_age.is_some_and(|age| age <= th.stale_secs);
+    if pipe.is_some_and(Pipeline::is_live) || (seen_running && read_counts) {
         return None;
     }
     if let Some(until) = w.wait_until {
@@ -1203,8 +1201,11 @@ pub fn stale_for(
         return None;
     }
     let (age, what) = match w.last_event.as_ref().and_then(|e| e.age(now)) {
-        Some(age) => (age, "no status line or pipeline activity"),
-        None => (out_of_date?.age(now)?, "nothing heard"),
+        Some(age) => {
+            let seen = read_age.filter(|_| seen_running).unwrap_or(age);
+            (age.min(seen), "no status line or pipeline activity")
+        }
+        None => (read_age?, "nothing heard"),
     };
     (age > th.stale_secs).then(|| Stale {
         kind: StaleKind::Quiet,
@@ -1274,11 +1275,13 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_worker_is_exempt_from_stale_only_while_its_read_is_current() {
+    fn a_remote_worker_last_read_as_running_is_stale_only_once_that_read_is_old() {
         let now = 100_000;
-        let state = |w: &Worker, read_at: Option<i64>| {
-            classify(w, None, Some(OutOfDate { read_at }), now, &th()).0
+        let read = |w: &Worker, ago: i64| {
+            let read_at = Some(now - ago);
+            classify(w, None, Some(OutOfDate { read_at }), now, &th())
         };
+        let state = |w: &Worker, ago: i64| read(w, ago).0;
         let mut run = worker("working");
         run.parent = Some("office".into());
         run.host = Some("build-server".into());
@@ -1288,15 +1291,33 @@ mod tests {
         busy.detail = "harness busy (claude-hook)".into();
         for mut w in [run, busy] {
             // A recent status line still speaks for it.
-            assert_eq!(state(&w, Some(now - 60)), WorkerState::Working);
-            w.last_event.as_mut().unwrap().age_secs = Some(41 * 60);
+            assert_eq!(state(&w, 4 * 3600), WorkerState::Working);
+            w.last_event.as_mut().unwrap().age_secs = Some(5 * 3600);
             assert_eq!(derive_state(&w, None, now, &th()), WorkerState::Working);
-            assert_eq!(state(&w, Some(now - 60)), WorkerState::Stale);
+            assert_eq!(state(&w, 60), WorkerState::Working);
+            assert_eq!(state(&w, 1800), WorkerState::Working);
+            assert_eq!(state(&w, 1801), WorkerState::Stale);
+            let (_, stale) = read(&w, 4 * 3600);
+            assert_eq!(
+                stale.unwrap().reason,
+                "no status line or pipeline activity for 4h"
+            );
+            // Nor does one failed read end a wait the running work outlived.
+            w.wait_until = Some(now - 2 * 3600);
+            assert_eq!(state(&w, 60), WorkerState::Working);
+            assert_eq!(state(&w, 1801), WorkerState::Stale);
+            w.wait_until = None;
             // With no status line, the last read is the last sign of life.
             w.last_event = None;
-            assert_eq!(state(&w, Some(now - 60)), WorkerState::Working);
-            assert_eq!(state(&w, Some(now - 4 * 3600)), WorkerState::Stale);
+            assert_eq!(state(&w, 60), WorkerState::Working);
+            assert_eq!(state(&w, 4 * 3600), WorkerState::Stale);
         }
+        // One not seen running has only its status line to speak for it.
+        let mut quiet = worker("working");
+        quiet.parent = Some("office".into());
+        quiet.host = Some("build-server".into());
+        quiet.last_event.as_mut().unwrap().age_secs = Some(41 * 60);
+        assert_eq!(state(&quiet, 60), WorkerState::Stale);
     }
 
     #[test]
